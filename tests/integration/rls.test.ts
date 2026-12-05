@@ -313,6 +313,103 @@ describe.skipIf(!databaseReachable)('Row-Level Security (real PostgreSQL)', () =
     ).resolves.toBeTruthy();
   });
 
+  /** A payment for the seeded subscription, written directly in gym A. */
+  const writePayment = (data: Partial<Prisma.PaymentUncheckedCreateInput> & { memberId: string }) =>
+    withTenant({ gymId: gymA.gymId, userId: ownerA.id }, (db) =>
+      db.payment.create({
+        data: {
+          gymId: gymA.gymId,
+          branchId: gymA.branchId,
+          kind: 'PAYMENT',
+          amountPaise: 100,
+          method: 'CASH',
+          paidAt: new Date('2026-01-05T10:00:00Z'),
+          paidOn: new Date('2026-01-05'),
+          financialYear: '2025-26',
+          receiptNumber: 1,
+          receiptNo: 'RCPT/2025-26/000001',
+          issuerName: 'Gym A',
+          ...data,
+        },
+      }),
+    );
+
+  it('isolates Phase 8 payments and receipt counters; the member app reads its own', async () => {
+    const person = await createUser(app);
+    const { member, sub } = await seedMemberInGymA(person.id);
+    const payment = await writePayment({ memberId: member.id, subscriptionId: sub.id });
+    await withTenant({ gymId: gymA.gymId, userId: ownerA.id }, (db) =>
+      db.receiptSequence.create({
+        data: { gymId: gymA.gymId, kind: 'PAYMENT', financialYear: '2025-26', lastNumber: 1 },
+      }),
+    );
+    expect(await prisma.payment.count()).toBe(0); // default deny
+    expect(await prisma.receiptSequence.count()).toBe(0);
+    const fromB = await withTenant({ gymId: gymB.gymId, userId: ownerA.id }, async (db) => ({
+      payments: await db.payment.count(),
+      sequences: await db.receiptSequence.count(),
+      updated: (
+        await db.payment.updateMany({ where: { id: payment.id }, data: { amountPaise: 1 } })
+      ).count,
+    }));
+    expect(fromB).toEqual({ payments: 0, sequences: 0, updated: 0 });
+
+    const own = await withUserContext(person.id, async (db) => ({
+      payments: await db.payment.count(),
+      sequences: await db.receiptSequence.count(),
+      updated: (
+        await db.payment.updateMany({ where: { id: payment.id }, data: { amountPaise: 1 } })
+      ).count,
+    }));
+    expect(own).toEqual({ payments: 1, sequences: 0, updated: 0 });
+    const stranger = await createUser(app);
+    expect(await withUserContext(stranger.id, (db) => db.payment.count())).toBe(0);
+  });
+
+  it("the database keeps balances within the sale's total and payments well-formed", async () => {
+    const { member, sub } = await seedMemberInGymA(null);
+    const setPaid = (amountPaidPaise: number) =>
+      withTenant({ gymId: gymA.gymId, userId: ownerA.id }, (db) =>
+        db.memberSubscription.update({ where: { id: sub.id }, data: { amountPaidPaise } }),
+      );
+    await expect(setPaid(1001)).rejects.toThrow(); // total is 1000
+    await expect(setPaid(-1)).rejects.toThrow();
+    await expect(setPaid(1000)).resolves.toBeTruthy();
+
+    const other = await withTenant({ gymId: gymA.gymId, userId: ownerA.id }, (db) =>
+      db.member.create({
+        data: {
+          gymId: gymA.gymId,
+          memberNumber: 2,
+          homeBranchId: gymA.branchId,
+          fullName: 'Other',
+          phone: '+919876543212',
+          joinedOn: new Date('2026-01-01'),
+        },
+      }),
+    );
+    // A payment must be for exactly one sale, of the same member.
+    await expect(writePayment({ memberId: member.id })).rejects.toThrow();
+    await expect(writePayment({ memberId: other.id, subscriptionId: sub.id })).rejects.toThrow();
+    // Refunds need a reason; amounts are positive; one receipt number per series and year.
+    await expect(
+      writePayment({ memberId: member.id, subscriptionId: sub.id, kind: 'REFUND' }),
+    ).rejects.toThrow();
+    await expect(
+      writePayment({ memberId: member.id, subscriptionId: sub.id, amountPaise: 0 }),
+    ).rejects.toThrow();
+    await writePayment({ memberId: member.id, subscriptionId: sub.id });
+    await expect(writePayment({ memberId: member.id, subscriptionId: sub.id })).rejects.toThrow(); // receipt 1 again
+    await expect(
+      writePayment({
+        memberId: member.id,
+        subscriptionId: sub.id,
+        kind: 'REFUND',
+        note: 'Moving city',
+      }),
+    ).resolves.toBeTruthy(); // the refund series has its own numbers
+  });
+
   it("the member app (user context) reads only the user's own membership, read-only", async () => {
     const person = await createUser(app);
     const { member } = await seedMemberInGymA(person.id);

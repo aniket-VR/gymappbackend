@@ -9,6 +9,9 @@ export const gymSchema = z
     status: z.enum(['ACTIVE', 'SUSPENDED']),
     email: z.string().nullable(),
     phone: z.string().nullable(),
+    legalName: z.string().nullable(),
+    gstin: z.string().nullable(),
+    receiptPrefix: z.string(),
     createdAt: z.iso.datetime(),
     updatedAt: z.iso.datetime(),
   })
@@ -58,6 +61,9 @@ export function toGymData(gym: Gym): GymData {
     status: gym.status,
     email: gym.email,
     phone: gym.phone,
+    legalName: gym.legalName,
+    gstin: gym.gstin,
+    receiptPrefix: gym.receiptPrefix,
     createdAt: gym.createdAt.toISOString(),
     updatedAt: gym.updatedAt.toISOString(),
   };

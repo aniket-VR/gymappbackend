@@ -123,6 +123,9 @@ export async function updateGym(tenant: TenantContext, input: UpdateGymBody): Pr
     ...(input.slug !== undefined ? { slug: input.slug } : {}),
     ...(input.email !== undefined ? { email: input.email } : {}),
     ...(input.phone !== undefined ? { phone: input.phone } : {}),
+    ...(input.legalName !== undefined ? { legalName: input.legalName } : {}),
+    ...(input.gstin !== undefined ? { gstin: input.gstin } : {}),
+    ...(input.receiptPrefix !== undefined ? { receiptPrefix: input.receiptPrefix } : {}),
   });
   return toGymData(gym);
 }

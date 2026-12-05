@@ -32,6 +32,7 @@ describe.skipIf(!databaseReachable)('tenant isolation (real PostgreSQL)', () => 
   let gymBCreditId: string;
   let gymBSessionId: string;
   let gymBCheckInId: string;
+  let gymBPaymentId: string;
 
   beforeAll(async () => {
     await resetDatabase();
@@ -81,6 +82,11 @@ describe.skipIf(!databaseReachable)('tenant isolation (real PostgreSQL)', () => 
       .set('Authorization', ownerB.auth)
       .send({ memberId: gymBMemberId, branchId: gymB.branchId });
     gymBCheckInId = (checkIn.body as { data: { id: string } }).data.id;
+    const payment = await request(app)
+      .post(`/api/v1/gyms/${gymB.gymId}/payments`)
+      .set('Authorization', ownerB.auth)
+      .send({ subscriptionId: gymBSubscriptionId, amountPaise: 1000, method: 'CASH' });
+    gymBPaymentId = (payment.body as { data: { id: string } }).data.id;
   });
   afterEach(() => {
     vi.restoreAllMocks();
@@ -178,6 +184,21 @@ describe.skipIf(!databaseReachable)('tenant isolation (real PostgreSQL)', () => 
       ['get', `${g}/check-ins/code?branchId=${gymB.branchId}`, undefined],
       ['get', `${g}/check-ins/${gymBCheckInId}`, undefined],
       ['post', `${g}/check-ins/${gymBCheckInId}/void`, { reason: 'Pwned' }],
+      ['get', `${g}/payments`, undefined],
+      [
+        'post',
+        `${g}/payments`,
+        { subscriptionId: gymBSubscriptionId, amountPaise: 1, method: 'CASH' },
+      ],
+      [
+        'post',
+        `${g}/payments/refunds`,
+        { subscriptionId: gymBSubscriptionId, amountPaise: 1, method: 'CASH', reason: 'Pwned' },
+      ],
+      ['get', `${g}/payments/${gymBPaymentId}`, undefined],
+      ['get', `${g}/payments/${gymBPaymentId}/receipt`, undefined],
+      ['post', `${g}/payments/${gymBPaymentId}/void`, { reason: 'Pwned' }],
+      ['get', `${g}/dues`, undefined],
     ] as const;
   };
 
@@ -212,6 +233,21 @@ describe.skipIf(!databaseReachable)('tenant isolation (real PostgreSQL)', () => 
         `${a}/check-ins/eligibility?memberId=${gymBMemberId}&branchId=${gymA.branchId}`,
         undefined,
         'MEMBER_NOT_FOUND',
+      ],
+      ['get', `${a}/payments/${gymBPaymentId}`, undefined, 'PAYMENT_NOT_FOUND'],
+      ['get', `${a}/payments/${gymBPaymentId}/receipt`, undefined, 'PAYMENT_NOT_FOUND'],
+      ['post', `${a}/payments/${gymBPaymentId}/void`, { reason: 'x' }, 'PAYMENT_NOT_FOUND'],
+      [
+        'post',
+        `${a}/payments`,
+        { subscriptionId: gymBSubscriptionId, amountPaise: 1, method: 'CASH' },
+        'SUBSCRIPTION_NOT_FOUND',
+      ],
+      [
+        'post',
+        `${a}/payments/refunds`,
+        { subscriptionId: gymBSubscriptionId, amountPaise: 1, method: 'CASH', reason: 'x' },
+        'SUBSCRIPTION_NOT_FOUND',
       ],
     ] as const;
     for (const [method, url, body, code] of probes) {
@@ -262,7 +298,13 @@ describe.skipIf(!databaseReachable)('tenant isolation (real PostgreSQL)', () => 
     const sub = await request(app)
       .get(`/api/v1/gyms/${gymB.gymId}/subscriptions/${gymBSubscriptionId}`)
       .set('Authorization', ownerB.auth);
-    expect(sub.body).toMatchObject({ data: { status: 'ACTIVE', cancelledAt: null } });
+    expect(sub.body).toMatchObject({
+      data: { status: 'ACTIVE', cancelledAt: null, amountPaidPaise: 1000 },
+    });
+    const payment = await request(app)
+      .get(`/api/v1/gyms/${gymB.gymId}/payments/${gymBPaymentId}`)
+      .set('Authorization', ownerB.auth);
+    expect(payment.body).toMatchObject({ data: { voided: false, amountPaise: 1000 } });
     const members = await request(app)
       .get(`/api/v1/gyms/${gymB.gymId}/members`)
       .set('Authorization', ownerB.auth);

@@ -59,6 +59,8 @@ describe('role permissions', () => {
       'subscriptions:write',
       'attendance:read',
       'attendance:write',
+      'payments:read',
+      'payments:collect',
     ] as const) {
       expect(GYM_ROLES.filter((role) => hasPermission(role, permission))).toEqual([
         'OWNER',
@@ -71,6 +73,7 @@ describe('role permissions', () => {
       'discounts:unlimited',
       'pt:manage',
       'attendance:manage',
+      'payments:manage',
     ] as const) {
       expect(GYM_ROLES.filter((role) => hasPermission(role, permission))).toEqual([
         'OWNER',
@@ -82,6 +85,7 @@ describe('role permissions', () => {
   it('TRAINER cannot see the staff list or attendance', () => {
     expect(hasPermission('TRAINER', 'staff:read')).toBe(false);
     expect(hasPermission('TRAINER', 'attendance:read')).toBe(false);
+    expect(hasPermission('TRAINER', 'payments:read')).toBe(false);
   });
 });
 

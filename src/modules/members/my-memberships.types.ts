@@ -1,4 +1,5 @@
 import { z } from '../../utils/zod.js';
+import { saleBalanceFields } from '../payments/sale-balance.js';
 import { ptCreditStatusSchema } from '../pt/pt-credits.types.js';
 import { memberSubscriptionSchema } from '../subscriptions/subscriptions.types.js';
 import { memberStatusSchema } from './members.validation.js';
@@ -17,6 +18,8 @@ export const myPtCreditSchema = z
     startDate: z.iso.date(),
     endDate: z.iso.date(),
     sessionDates: z.array(z.iso.date()).openapi({ description: 'Sessions used, newest first.' }),
+    totalPaise: z.number().int().openapi({ description: 'Amount charged (0 when in a plan).' }),
+    ...saleBalanceFields,
   })
   .openapi('MyPtCredit');
 

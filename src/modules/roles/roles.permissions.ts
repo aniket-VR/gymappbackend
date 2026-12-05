@@ -34,6 +34,11 @@ export const PERMISSIONS = [
   'attendance:write',
   // Let in a member the check-in rules refused (with a reason), and void check-ins.
   'attendance:manage',
+  // Payments: see payments and dues; record payments against sales.
+  'payments:read',
+  'payments:collect',
+  // Record refunds and void payments entered by mistake.
+  'payments:manage',
 ] as const;
 
 export type Permission = (typeof PERMISSIONS)[number];
@@ -68,6 +73,9 @@ const ROLE_PERMISSIONS: Record<GymRole, readonly Permission[]> = {
     'attendance:read',
     'attendance:write',
     'attendance:manage',
+    'payments:read',
+    'payments:collect',
+    'payments:manage',
   ],
   // Front desk: registers members and sells plans (discounts capped), cannot cancel sales.
   RECEPTIONIST: [
@@ -81,6 +89,8 @@ const ROLE_PERMISSIONS: Record<GymRole, readonly Permission[]> = {
     'subscriptions:write',
     'attendance:read',
     'attendance:write',
+    'payments:read',
+    'payments:collect',
   ],
   TRAINER: ['gym:read', 'branches:read', 'trainers:read', 'plans:read'],
 };

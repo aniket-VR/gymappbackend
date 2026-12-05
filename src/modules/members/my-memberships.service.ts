@@ -3,6 +3,7 @@ import { dateString, todayIn } from '../../utils/dates.js';
 import { NotFoundError } from '../../utils/errors.js';
 import { creditStatus } from '../pt/pt.rules.js';
 import { creditDates } from '../pt/pt-credits.types.js';
+import { saleBalance } from '../payments/sale-balance.js';
 import { subscriptionInclude } from '../subscriptions/subscriptions.repository.js';
 import { toMemberSubscriptionData } from '../subscriptions/subscriptions.types.js';
 import type { MyMembership, MyPtCredit } from './my-memberships.types.js';
@@ -97,6 +98,12 @@ export async function listMyMemberships(userId: string): Promise<MyMembership[]>
           startDate: dates.startDate,
           endDate: dates.endDate,
           sessionDates: credit.sessions.map((s) => dateString(s.sessionDate)),
+          totalPaise: credit.totalPaise,
+          ...saleBalance({
+            totalPaise: credit.totalPaise,
+            amountPaidPaise: credit.amountPaidPaise,
+            cancelled: dates.cancelled,
+          }),
         };
       });
       return {

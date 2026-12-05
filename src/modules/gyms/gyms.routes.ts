@@ -4,6 +4,7 @@ import { requireGymPermission } from '../../middlewares/requireGymPermission.js'
 import { validate } from '../../middlewares/validate.js';
 import { attendanceRouter } from '../attendance/attendance.routes.js';
 import { membersRouter } from '../members/members.routes.js';
+import { duesRouter, paymentsRouter } from '../payments/payments.routes.js';
 import { plansRouter } from '../plans/plans.routes.js';
 import { myClientsRouter } from '../pt/my-clients.routes.js';
 import { ptCreditsRouter } from '../pt/pt-credits.routes.js';
@@ -42,3 +43,5 @@ gymsRouter.use('/:gymId/pt-packages', ptPackagesRouter);
 gymsRouter.use('/:gymId/pt-credits', ptCreditsRouter);
 gymsRouter.use('/:gymId/my-clients', myClientsRouter);
 gymsRouter.use('/:gymId/check-ins', attendanceRouter);
+gymsRouter.use('/:gymId/payments', paymentsRouter);
+gymsRouter.use('/:gymId/dues', duesRouter);

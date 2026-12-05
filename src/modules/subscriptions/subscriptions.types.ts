@@ -2,6 +2,7 @@ import { dateString, todayIn } from '../../utils/dates.js';
 import { splitInclusiveGst } from '../../utils/money.js';
 import { paginationMetaSchema } from '../../utils/pagination.js';
 import { z } from '../../utils/zod.js';
+import { saleBalance, saleBalanceFields } from '../payments/sale-balance.js';
 import type { SubscriptionWithDetails } from './subscriptions.repository.js';
 import {
   freezeUsage,
@@ -34,6 +35,7 @@ export const memberSubscriptionSchema = z
     startDate: z.iso.date(),
     endDate: z.iso.date().openapi({ description: 'Last day, including days added by freezes.' }),
     totalPaise: z.number().int().openapi({ description: 'Amount charged, GST included.' }),
+    ...saleBalanceFields,
     sessionLimit: z
       .number()
       .int()
@@ -109,6 +111,11 @@ export function toMemberSubscriptionData(sub: SubscriptionCore): MemberSubscript
     startDate,
     endDate,
     totalPaise: sub.totalPaise,
+    ...saleBalance({
+      totalPaise: sub.totalPaise,
+      amountPaidPaise: sub.amountPaidPaise,
+      cancelled: sub.cancelledAt !== null,
+    }),
     sessionLimit: sub.sessionLimit,
     sessionsUsed: sub._count.checkIns,
     ptSessionsIncluded: sub.ptSessionsIncluded,

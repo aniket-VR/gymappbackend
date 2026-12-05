@@ -2,6 +2,7 @@ import { dateString, todayIn } from '../../utils/dates.js';
 import { splitInclusiveGst } from '../../utils/money.js';
 import { paginationMetaSchema } from '../../utils/pagination.js';
 import { z } from '../../utils/zod.js';
+import { saleBalance, saleBalanceFields } from '../payments/sale-balance.js';
 import type { DateRange } from '../subscriptions/subscriptions.rules.js';
 import type { CreditWithDetails } from './pt-credits.repository.js';
 import { creditStatus, PT_CREDIT_STATUSES } from './pt.rules.js';
@@ -54,6 +55,7 @@ export const ptCreditSchema = ptCreditCoreSchema
     discountPaise: z.number().int(),
     discountReason: z.string().nullable(),
     totalPaise: z.number().int(),
+    ...saleBalanceFields,
     gstRateBps: z.number().int(),
     taxBreakdown: z.object({ basePaise: z.number().int(), gstPaise: z.number().int() }),
     soldById: z.uuid().nullable(),
@@ -143,6 +145,11 @@ export function toPtCreditData(credit: CreditWithDetails): PtCreditData {
     discountPaise: credit.discountPaise,
     discountReason: credit.discountReason,
     totalPaise: credit.totalPaise,
+    ...saleBalance({
+      totalPaise: credit.totalPaise,
+      amountPaidPaise: credit.amountPaidPaise,
+      cancelled: creditDates(credit).cancelled,
+    }),
     gstRateBps: credit.gstRateBps,
     taxBreakdown: splitInclusiveGst(credit.totalPaise, credit.gstRateBps),
     soldById: credit.soldById,

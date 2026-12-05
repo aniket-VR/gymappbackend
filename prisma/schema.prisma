@@ -105,6 +105,8 @@ model User {
   ptSessionsVoided       PtSession[]          @relation("PtSessionVoidedBy")
   checkInsRecorded       CheckIn[]            @relation("CheckInRecordedBy")
   checkInsVoided         CheckIn[]            @relation("CheckInVoidedBy")
+  paymentsRecorded       Payment[]            @relation("PaymentRecordedBy")
+  paymentsVoided         Payment[]            @relation("PaymentVoidedBy")
 
   @@map("users")
 }
@@ -184,23 +186,28 @@ enum GymStaffStatus {
 /// The tenant. Not itself under RLS: it is the registry of tenants (like `users`), read by id
 /// after authorization, and listed only by platform administrators.
 model Gym {
-  id          String    @id @default(uuid(7)) @db.Uuid
-  name        String    @db.VarChar(120)
+  id            String    @id @default(uuid(7)) @db.Uuid
+  name          String    @db.VarChar(120)
   /// URL-friendly unique handle, e.g. "iron-temple-pune" (CHECK-constrained format).
-  slug        String    @unique @db.VarChar(60)
-  status      GymStatus @default(ACTIVE)
-  email       String?   @db.VarChar(254)
-  phone       String?   @db.VarChar(16)
-  createdById String?   @map("created_by_id") @db.Uuid
-  createdAt   DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
-  updatedAt   DateTime  @updatedAt @map("updated_at") @db.Timestamptz(3)
+  slug          String    @unique @db.VarChar(60)
+  status        GymStatus @default(ACTIVE)
+  email         String?   @db.VarChar(254)
+  phone         String?   @db.VarChar(16)
+  /// Billing (Phase 8): name and GSTIN printed on receipts; prefix of receipt numbers.
+  legalName     String?   @map("legal_name") @db.VarChar(200)
+  gstin         String?   @db.Char(15)
+  receiptPrefix String    @default("RCPT") @map("receipt_prefix") @db.VarChar(10)
+  createdById   String?   @map("created_by_id") @db.Uuid
+  createdAt     DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt     DateTime  @updatedAt @map("updated_at") @db.Timestamptz(3)
 
-  createdBy       User?            @relation("GymCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
-  branches        GymBranch[]
-  staff           GymStaff[]
-  membershipPlans MembershipPlan[]
-  members         Member[]
-  ptPackages      PtPackage[]
+  createdBy        User?             @relation("GymCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
+  branches         GymBranch[]
+  staff            GymStaff[]
+  membershipPlans  MembershipPlan[]
+  members          Member[]
+  ptPackages       PtPackage[]
+  receiptSequences ReceiptSequence[]
 
   @@index([status])
   @@index([createdById])
@@ -234,6 +241,7 @@ model GymBranch {
   subscriptions   MemberSubscription[]
   ptCredits       PtCredit[]
   checkIns        CheckIn[]
+  payments        Payment[]
 
   /// Target of composite foreign keys, so child rows cannot point at another gym's branch.
   @@unique([gymId, id])
@@ -518,6 +526,7 @@ model Member {
   createdBy       User?                @relation("MemberCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
   subscriptions   MemberSubscription[]
   checkIns        CheckIn[]
+  payments        Payment[]
 
   @@unique([gymId, id])
   @@unique([gymId, memberNumber])
@@ -558,6 +567,8 @@ model MemberSubscription {
   discountPaise      Int              @default(0) @map("discount_paise")
   discountReason     String?          @map("discount_reason") @db.VarChar(200)
   totalPaise         Int              @map("total_paise")
+  /// Payments minus refunds (Phase 8). Changed only by atomic updates; 0 <= paid <= total.
+  amountPaidPaise    Int              @default(0) @map("amount_paid_paise")
   gstRateBps         Int              @map("gst_rate_bps") @db.SmallInt
   // ----- Dates
   startDate          DateTime         @map("start_date") @db.Date
@@ -580,8 +591,11 @@ model MemberSubscription {
   freezes     SubscriptionFreeze[]
   ptCredit    PtCredit?
   checkIns    CheckIn[]
+  payments    Payment[]
 
   @@unique([gymId, id])
+  /// Target of payments' FK, so a payment's member always matches its sale's member.
+  @@unique([gymId, id, memberId])
   @@index([gymId, memberId, startDate])
   @@index([gymId, endDate])
   @@index([gymId, planId])
@@ -650,36 +664,38 @@ enum PtCreditSource {
 /// A block of PT sessions a member can use with one trainer.
 /// RLS: visible when app.gym_id matches; with only app.user_id set, the member's own.
 model PtCredit {
-  id             String         @id @default(uuid(7)) @db.Uuid
-  gymId          String         @map("gym_id") @db.Uuid
-  memberId       String         @map("member_id") @db.Uuid
+  id              String         @id @default(uuid(7)) @db.Uuid
+  gymId           String         @map("gym_id") @db.Uuid
+  memberId        String         @map("member_id") @db.Uuid
   /// Current trainer (can be changed; each session records who delivered it).
-  trainerStaffId String         @map("trainer_staff_id") @db.Uuid
+  trainerStaffId  String         @map("trainer_staff_id") @db.Uuid
   /// Selling branch (PACKAGE) or the subscription's branch (PLAN); its time zone is "today".
-  branchId       String         @map("branch_id") @db.Uuid
-  source         PtCreditSource
-  packageId      String?        @map("package_id") @db.Uuid
-  subscriptionId String?        @map("subscription_id") @db.Uuid
+  branchId        String         @map("branch_id") @db.Uuid
+  source          PtCreditSource
+  packageId       String?        @map("package_id") @db.Uuid
+  subscriptionId  String?        @map("subscription_id") @db.Uuid
   /// Package or plan name when sold.
-  name           String         @db.VarChar(100)
-  sessionsTotal  Int            @map("sessions_total") @db.SmallInt
+  name            String         @db.VarChar(100)
+  sessionsTotal   Int            @map("sessions_total") @db.SmallInt
   /// Non-voided sessions logged. Changed only by atomic increments/decrements.
-  sessionsUsed   Int            @default(0) @map("sessions_used") @db.SmallInt
+  sessionsUsed    Int            @default(0) @map("sessions_used") @db.SmallInt
   /// PACKAGE only; PLAN credits use the subscription's dates.
-  startDate      DateTime?      @map("start_date") @db.Date
-  endDate        DateTime?      @map("end_date") @db.Date
+  startDate       DateTime?      @map("start_date") @db.Date
+  endDate         DateTime?      @map("end_date") @db.Date
   // ----- Money (PACKAGE only; 0 for PLAN). total = price - discount, GST included.
-  pricePaise     Int            @default(0) @map("price_paise")
-  discountPaise  Int            @default(0) @map("discount_paise")
-  discountReason String?        @map("discount_reason") @db.VarChar(200)
-  totalPaise     Int            @default(0) @map("total_paise")
-  gstRateBps     Int            @default(0) @map("gst_rate_bps") @db.SmallInt
-  soldById       String?        @map("sold_by_id") @db.Uuid
-  cancelledAt    DateTime?      @map("cancelled_at") @db.Timestamptz(3)
-  cancelledById  String?        @map("cancelled_by_id") @db.Uuid
-  cancelReason   String?        @map("cancel_reason") @db.VarChar(500)
-  createdAt      DateTime       @default(now()) @map("created_at") @db.Timestamptz(3)
-  updatedAt      DateTime       @updatedAt @map("updated_at") @db.Timestamptz(3)
+  pricePaise      Int            @default(0) @map("price_paise")
+  discountPaise   Int            @default(0) @map("discount_paise")
+  discountReason  String?        @map("discount_reason") @db.VarChar(200)
+  totalPaise      Int            @default(0) @map("total_paise")
+  /// Payments minus refunds (Phase 8). Changed only by atomic updates; 0 <= paid <= total.
+  amountPaidPaise Int            @default(0) @map("amount_paid_paise")
+  gstRateBps      Int            @default(0) @map("gst_rate_bps") @db.SmallInt
+  soldById        String?        @map("sold_by_id") @db.Uuid
+  cancelledAt     DateTime?      @map("cancelled_at") @db.Timestamptz(3)
+  cancelledById   String?        @map("cancelled_by_id") @db.Uuid
+  cancelReason    String?        @map("cancel_reason") @db.VarChar(500)
+  createdAt       DateTime       @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt       DateTime       @updatedAt @map("updated_at") @db.Timestamptz(3)
 
   member       Member              @relation(fields: [gymId, memberId], references: [gymId, id], onDelete: Restrict)
   trainer      GymStaff            @relation(fields: [gymId, trainerStaffId], references: [gymId, id], onDelete: Restrict)
@@ -689,6 +705,7 @@ model PtCredit {
   soldBy       User?               @relation("PtCreditSoldBy", fields: [soldById], references: [id], onDelete: SetNull)
   cancelledBy  User?               @relation("PtCreditCancelledBy", fields: [cancelledById], references: [id], onDelete: SetNull)
   sessions     PtSession[]
+  payments     Payment[]
 
   @@unique([gymId, id])
   /// Target of pt_sessions' FK, so a session's member always matches its credit's member.
@@ -782,4 +799,97 @@ model CheckIn {
   @@index([gymId, memberId, visitDate])
   @@index([gymId, subscriptionId])
   @@map("check_ins")
+}
+
+// =============================================================================================
+// Phase 8: payments
+// =============================================================================================
+
+enum PaymentKind {
+  PAYMENT
+  REFUND
+
+  @@map("payment_kind")
+}
+
+enum PaymentMethod {
+  CASH
+  UPI
+  CARD
+  BANK_TRANSFER
+  CHEQUE
+  OTHER
+
+  @@map("payment_method")
+}
+
+/// Money received for (or refunded on) one sale: a subscription or a PT credit. Each has a
+/// gapless receipt number in its series (kind) and financial year. Voided, never deleted.
+/// RLS: visible when app.gym_id matches; with only app.user_id set, the member's own.
+model Payment {
+  id             String        @id @default(uuid(7)) @db.Uuid
+  gymId          String        @map("gym_id") @db.Uuid
+  memberId       String        @map("member_id") @db.Uuid
+  /// Where the money was received or paid out.
+  branchId       String        @map("branch_id") @db.Uuid
+  kind           PaymentKind
+  /// Exactly one of the two is set (CHECK).
+  subscriptionId String?       @map("subscription_id") @db.Uuid
+  ptCreditId     String?       @map("pt_credit_id") @db.Uuid
+  amountPaise    Int           @map("amount_paise")
+  method         PaymentMethod
+  /// UPI transaction id, card slip number, cheque number...
+  reference      String?       @db.VarChar(100)
+  /// Staff-only note; the reason for a refund (required for refunds).
+  note           String?       @db.VarChar(300)
+  paidAt         DateTime      @map("paid_at") @db.Timestamptz(3)
+  /// paidAt as a calendar date in the branch's time zone.
+  paidOn         DateTime      @map("paid_on") @db.Date
+  /// Indian financial year of paidOn, e.g. "2026-27".
+  financialYear  String        @map("financial_year") @db.VarChar(7)
+  receiptNumber  Int           @map("receipt_number")
+  /// As printed, e.g. "IT/2026-27/000123". Fixed at issue.
+  receiptNo      String        @map("receipt_no") @db.VarChar(40)
+  /// The gym's legal name and GSTIN when issued, so later edits never change old receipts.
+  issuerName     String        @map("issuer_name") @db.VarChar(200)
+  issuerGstin    String?       @map("issuer_gstin") @db.Char(15)
+  recordedById   String?       @map("recorded_by_id") @db.Uuid
+  voidedAt       DateTime?     @map("voided_at") @db.Timestamptz(3)
+  voidedById     String?       @map("voided_by_id") @db.Uuid
+  voidReason     String?       @map("void_reason") @db.VarChar(300)
+  createdAt      DateTime      @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt      DateTime      @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  member       Member              @relation(fields: [gymId, memberId], references: [gymId, id], onDelete: Restrict)
+  branch       GymBranch           @relation(fields: [gymId, branchId], references: [gymId, id], onDelete: Restrict)
+  /// Composite FKs including the member: only checked when set; never another member's sale.
+  subscription MemberSubscription? @relation(fields: [gymId, subscriptionId, memberId], references: [gymId, id, memberId], onDelete: Restrict)
+  ptCredit     PtCredit?           @relation(fields: [gymId, ptCreditId, memberId], references: [gymId, id, memberId], onDelete: Restrict)
+  recordedBy   User?               @relation("PaymentRecordedBy", fields: [recordedById], references: [id], onDelete: SetNull)
+  voidedBy     User?               @relation("PaymentVoidedBy", fields: [voidedById], references: [id], onDelete: SetNull)
+
+  @@unique([gymId, id])
+  @@unique([gymId, kind, financialYear, receiptNumber])
+  @@index([gymId, paidOn])
+  @@index([gymId, branchId, paidOn])
+  @@index([gymId, memberId, paidAt])
+  @@index([gymId, subscriptionId])
+  @@index([gymId, ptCreditId])
+  @@map("payments")
+}
+
+/// The last receipt number issued per gym, series and financial year. Incremented inside the
+/// payment's transaction (row lock), so numbers are gapless: a rolled-back payment frees its number.
+/// RLS: visible only when app.gym_id matches.
+model ReceiptSequence {
+  gymId         String      @map("gym_id") @db.Uuid
+  kind          PaymentKind
+  financialYear String      @map("financial_year") @db.VarChar(7)
+  lastNumber    Int         @map("last_number")
+  updatedAt     DateTime    @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  gym Gym @relation(fields: [gymId], references: [id], onDelete: Restrict)
+
+  @@id([gymId, kind, financialYear])
+  @@map("receipt_sequences")
 }

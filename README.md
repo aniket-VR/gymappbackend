@@ -3,12 +3,13 @@
 Backend API for **GymConnect**, a multi-tenant gym management platform (modular monolith).
 Node.js · TypeScript (strict) · Express 5 · PostgreSQL · Prisma 7 · Zod · Pino · Swagger · Vitest.
 
-> **Status: Phase 7 (attendance).** Authentication (Phase 2); gyms, branches,
+> **Status: Phase 8 (payments).** Authentication (Phase 2); gyms, branches,
 > per-gym staff roles, central tenant authorization and PostgreSQL Row-Level Security (Phase 3);
 > staff HR profiles and a trainer directory (Phase 4); membership plans with GST (Phase 5);
 > members, subscriptions, freezes and the member app's "my memberships" (Phase 6a); PT packages,
 > PT credits and session logging, assigned trainers and the trainer's "my clients" (Phase 6b);
-> member check-in at the desk or by rotating QR code, with access rules and overrides (Phase 7).
+> member check-in at the desk or by rotating QR code, with access rules and overrides (Phase 7);
+> payments, installments, dues, refunds and numbered GST receipts (Phase 8).
 
 ## Requirements
 
@@ -121,7 +122,7 @@ it could bypass RLS it **refuses to start in production** and logs an error in d
 - Tenant tables (`gym_branches`, `gym_staff`, `gym_staff_branches`, `staff_profiles`,
   `trainer_profiles`, `trainer_branches`, `membership_plans`, `membership_plan_branches`,
   `members`, `member_subscriptions`, `subscription_freezes`, `pt_packages`, `pt_credits`,
-  `pt_sessions`, `check_ins`, and every future one) have
+  `pt_sessions`, `check_ins`, `payments`, `receipt_sequences`, and every future one) have
   RLS FORCEd on. Query them only inside `withTenant()` / `withUserContext()`
   (`src/config/tenancy.ts`); their repositories require a `TenantDb`, so forgetting is a compile
   error. Outside that context they return no rows.
@@ -306,6 +307,38 @@ curl -s -X POST localhost:4000/api/v1/users/me/check-ins -H "Authorization: Bear
   -H 'Content-Type: application/json' -d '{"code":"'$CODE'"}'
 ```
 
+## Payments
+
+- Staff **record** money received (no payment gateway yet): `POST /gyms/:gymId/payments` with
+  `subscriptionId` or `ptCreditId`, `amountPaise`, `method` (CASH, UPI, CARD, BANK_TRANSFER, CHEQUE,
+  OTHER), optional `reference`, `note`, `paidAt` (up to 30 days back). `payments:collect`: OWNER,
+  MANAGER, RECEPTIONIST.
+- **Installments:** any number of payments per sale. Every subscription and PT credit shows
+  `amountPaidPaise`, `amountDuePaise` and `paymentStatus` (UNPAID, PARTIALLY_PAID, PAID, CANCELLED).
+  A sale can never be overpaid (`409 AMOUNT_EXCEEDS_DUE`): the balance changes by atomic updates and
+  the database checks `0 <= paid <= total`. `GET /gyms/:gymId/dues` lists what is still due.
+- **Receipts:** every payment gets a gapless number per gym and Indian financial year, e.g.
+  `IT/2026-27/000123` (refunds have their own series, `IT/RF/2026-27/000004`).
+  `GET /payments/:id/receipt` returns it ready to print, with the GST contained in the amount. The
+  gym's `legalName`, `gstin` (checked) and `receiptPrefix` are set with `PATCH /gyms/:gymId` (OWNER)
+  and copied onto each receipt when issued.
+- **Refunds and voids** (`payments:manage`: OWNER, MANAGER): `POST /payments/refunds` (up to what
+  was paid, with a reason; also for cancelled sales) and `POST /payments/:id/void` for mistakes. Voided
+  entries keep their receipt numbers.
+- `GET /payments` lists payments at the caller's branches with day-end totals (collected, refunded,
+  net). Members see their own receipts at `GET /api/v1/users/me/payments` (no staff notes).
+- Sales made before this phase start unpaid.
+
+```bash
+curl -s -X PATCH localhost:4000/api/v1/gyms/$GYM_ID -H "Authorization: Bearer $TOKEN" \
+  -H 'Content-Type: application/json' -d '{"legalName":"Iron Temple Fitness LLP","gstin":"27AAPFU0939F1ZV","receiptPrefix":"IT"}'
+PAY_ID=$(curl -s -X POST localhost:4000/api/v1/gyms/$GYM_ID/payments -H "Authorization: Bearer $TOKEN" \
+  -H 'Content-Type: application/json' \
+  -d '{"subscriptionId":"'$SUB_ID'","amountPaise":50000,"method":"UPI","reference":"UPI-4242"}' | jq -r .data.id)
+curl -s localhost:4000/api/v1/gyms/$GYM_ID/payments/$PAY_ID/receipt -H "Authorization: Bearer $TOKEN"
+curl -s localhost:4000/api/v1/gyms/$GYM_ID/dues -H "Authorization: Bearer $TOKEN"
+```
+
 ## Authentication
 
 | Client                     | Access token (15 min)              | Refresh token (30 days, rotated on every use)                   |
@@ -399,6 +432,7 @@ src/
     subscriptions/      selling/renewing, freezes, cancellation; date rules in *.rules.ts
     pt/                 PT packages, PT credits and sessions, the trainer's "my clients"
     attendance/         check-ins (desk and QR), access rules in *.rules.ts, QR codes
+    payments/           payments, refunds, voids, receipts, dues; member-app receipts
     admin/              platform-admin endpoints
     index.ts            mounts module routers under /api/v1
   integrations/         third-party adapters: mailer (log-only until the notifications phase)
