@@ -43,6 +43,30 @@ describe.skipIf(!databaseReachable)('Row-Level Security (real PostgreSQL)', () =
   it('shows no tenant rows at all without tenant context (default deny)', async () => {
     expect(await prisma.gymBranch.count()).toBe(0);
     expect(await prisma.gymStaff.count()).toBe(0);
+    expect(await prisma.staffProfile.count()).toBe(0);
+    expect(await prisma.trainerProfile.count()).toBe(0);
+    expect(await prisma.trainerBranch.count()).toBe(0);
+  });
+
+  it('isolates Phase 4 tables too (profiles written in gym A are invisible from gym B)', async () => {
+    const staffA = await withTenant({ gymId: gymA.gymId, userId: ownerA.id }, (db) =>
+      db.gymStaff.findFirstOrThrow({ where: { gymId: gymA.gymId } }),
+    );
+    await withTenant({ gymId: gymA.gymId, userId: ownerA.id }, async (db) => {
+      await db.staffProfile.create({
+        data: { gymId: gymA.gymId, staffId: staffA.id, jobTitle: 'Head coach' },
+      });
+      await db.trainerProfile.create({ data: { gymId: gymA.gymId, staffId: staffA.id } });
+      await db.trainerBranch.create({
+        data: { gymId: gymA.gymId, staffId: staffA.id, branchId: gymA.branchId },
+      });
+    });
+    const fromB = await withTenant({ gymId: gymB.gymId, userId: ownerA.id }, async (db) => ({
+      profiles: await db.staffProfile.count(),
+      trainers: await db.trainerProfile.count(),
+      branches: await db.trainerBranch.count(),
+    }));
+    expect(fromB).toEqual({ profiles: 0, trainers: 0, branches: 0 });
   });
 
   it('shows only the current gym, even when the query forgets to filter by gym', async () => {

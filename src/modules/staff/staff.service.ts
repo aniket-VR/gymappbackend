@@ -1,55 +1,21 @@
 import { withTenant, type TenantDb } from '../../config/tenancy.js';
-import type { GymRole } from '../../generated/prisma/client.js';
 import type { TenantContext } from '../../middlewares/requireGymPermission.js';
-import {
-  BadRequestError,
-  ConflictError,
-  ForbiddenError,
-  NotFoundError,
-} from '../../utils/errors.js';
+import { BadRequestError, ConflictError, NotFoundError } from '../../utils/errors.js';
 import { type PaginationMeta, toSkipTake } from '../../utils/pagination.js';
-import { existingBranchIds } from '../gyms/branches.repository.js';
-import { canManageRole } from '../roles/roles.permissions.js';
+import { trimTrainerBranchesTo } from '../trainers/trainers.repository.js';
 import { findUserByEmail } from '../users/users.repository.js';
+import {
+  accessBranchesOf,
+  assertBranchesExist,
+  assertBranchScope,
+  assertCanManageRole,
+  staffNotFound,
+} from './staff.guards.js';
 import * as staffRepository from './staff.repository.js';
 import { type StaffData, toStaffData } from './staff.types.js';
 import type { AddStaffBody, ListStaffQuery, UpdateStaffBody } from './staff.validation.js';
 
-const staffNotFound = () => new NotFoundError('Staff member not found', 'STAFF_NOT_FOUND');
-
 // ----- Guards ---------------------------------------------------------------------------------
-
-function assertCanManageRole(tenant: TenantContext, role: GymRole): void {
-  if (!canManageRole(tenant.role, role)) {
-    throw new ForbiddenError(
-      `A ${tenant.role} cannot manage or grant the ${role} role`,
-      'ROLE_NOT_MANAGEABLE',
-    );
-  }
-}
-
-/**
- * Branch-restricted managers may only manage staff confined to their own branches, and may
- * only grant access to those branches (never "all branches").
- */
-function assertBranchScope(tenant: TenantContext, branchIds: string[] | null): void {
-  if (tenant.branchIds === null) return;
-  const allowed = tenant.branchIds;
-  if (branchIds === null || !branchIds.every((id) => allowed.includes(id))) {
-    throw new ForbiddenError(
-      'You can only manage staff within your own branches',
-      'BRANCH_RESTRICTED',
-    );
-  }
-}
-
-async function assertBranchesExist(db: TenantDb, gymId: string, branchIds: string[] | null) {
-  if (!branchIds) return;
-  const found = await existingBranchIds(db, gymId, branchIds);
-  if (found.length !== branchIds.length) {
-    throw new BadRequestError('One or more branches do not belong to this gym', 'INVALID_BRANCH');
-  }
-}
 
 async function assertAnotherOwnerRemains(db: TenantDb, gymId: string): Promise<void> {
   if ((await staffRepository.countActiveOwners(db, gymId)) <= 1) {
@@ -65,8 +31,7 @@ async function loadManageableStaff(db: TenantDb, tenant: TenantContext, staffId:
     throw new BadRequestError('You cannot change your own staff role', 'CANNOT_MODIFY_SELF');
   }
   assertCanManageRole(tenant, target.role);
-  const targetBranches =
-    target.branchAccess.length > 0 ? target.branchAccess.map((b) => b.branchId) : null;
+  const targetBranches = accessBranchesOf(target);
   assertBranchScope(tenant, targetBranches);
   return { target, targetBranches };
 }
@@ -158,6 +123,8 @@ export async function updateStaff(
     if (input.branchIds !== undefined) {
       await assertBranchesExist(db, tenant.gymId, input.branchIds);
       await staffRepository.setBranchAccess(db, tenant.gymId, staffId, input.branchIds);
+      // A trainer cannot keep working at branches they no longer have access to.
+      if (input.branchIds) await trimTrainerBranchesTo(db, tenant.gymId, staffId, input.branchIds);
     }
     return reload(db, tenant.gymId, staffId);
   });

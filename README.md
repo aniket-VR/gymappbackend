@@ -3,8 +3,9 @@
 Backend API for **GymConnect**, a multi-tenant gym management platform (modular monolith).
 Node.js · TypeScript (strict) · Express 5 · PostgreSQL · Prisma 7 · Zod · Pino · Swagger · Vitest.
 
-> **Status: Phase 3 (gyms, branches, tenancy, roles).** Authentication (Phase 2) plus gyms, branches,
-> per-gym staff roles, central tenant authorization and PostgreSQL Row-Level Security.
+> **Status: Phase 4 (staff and trainers).** Authentication (Phase 2); gyms, branches, per-gym staff
+> roles, central tenant authorization and PostgreSQL Row-Level Security (Phase 3); staff HR
+> profiles and a trainer directory (Phase 4).
 
 ## Requirements
 
@@ -114,7 +115,8 @@ it could bypass RLS it **refuses to start in production** and logs an error in d
 - `requireGymPermission('<permission>')` loads the caller's staff row for that gym on every
   request. Not staff (or revoked) → `404 GYM_NOT_FOUND`; gym suspended → `403 GYM_SUSPENDED`; role
   lacks the permission → `403 INSUFFICIENT_ROLE`. It sets `req.tenant` (`getTenant(req)`).
-- Tenant tables (`gym_branches`, `gym_staff`, `gym_staff_branches`, and every future one) have
+- Tenant tables (`gym_branches`, `gym_staff`, `gym_staff_branches`, `staff_profiles`,
+  `trainer_profiles`, `trainer_branches`, and every future one) have
   RLS FORCEd on. Query them only inside `withTenant()` / `withUserContext()`
   (`src/config/tenancy.ts`); their repositories require a `TenantDb`, so forgetting is a compile
   error. Outside that context they return no rows.
@@ -123,6 +125,35 @@ it could bypass RLS it **refuses to start in production** and logs an error in d
   manage roles ranked below their own (owners can manage anyone); the last owner cannot be removed.
 - Staff can be limited to branches (`branchIds`); `null` means all branches.
 - Platform admins (`/api/v1/admin`) have no implicit access to any gym's data.
+
+## Staff profiles and trainers
+
+- **Staff HR profile** (`GET|PATCH /gyms/:gymId/staff/:staffId/profile`): job title, employee
+  code (unique per gym), joined/left dates (`YYYY-MM-DD`), emergency contact, notes. Anyone can
+  read their own; reading or editing anyone else's needs `staff:hr` (OWNER, MANAGER) plus the usual
+  seniority and branch rules. Salary is deliberately not stored here (it arrives with Expenses).
+- **Trainers are staff.** Any active staff member (usually role `TRAINER`) can have a trainer
+  profile: bio, experience, specializations, certifications, languages, branches, `isPublic`.
+  - `GET /gyms/:gymId/trainers?specialization=YOGA&branchId=...` - the directory (`trainers:read`,
+    every role). Branch-restricted staff see only trainers at their branches.
+  - `GET|POST|PATCH|DELETE /gyms/:gymId/staff/:staffId/trainer-profile`. Creating, deleting and
+    editing someone else's profile need `trainers:manage` (OWNER, MANAGER). A trainer may edit
+    their own bio, experience, specializations, certifications and languages; branches and
+    `isPublic` stay with managers (`403 TRAINER_FIELDS_RESTRICTED`).
+  - Trainer branches must lie within the staff member's branch access; narrowing that access
+    drops trainer branches outside it automatically.
+  - `isPublic` is stored now and used by gym discovery (Phase 13); nothing is public yet.
+- Personal-training packages and assigning members to trainers come with members (Phase 6).
+
+```bash
+STAFF_ID=...   # from GET /gyms/$GYM_ID/staff
+curl -s -X PATCH localhost:4000/api/v1/gyms/$GYM_ID/staff/$STAFF_ID/profile -H "Authorization: Bearer $TOKEN" \
+  -H 'Content-Type: application/json' -d '{"jobTitle":"Head Coach","employeeCode":"IT-007","joinedOn":"2026-01-15"}'
+curl -s -X POST localhost:4000/api/v1/gyms/$GYM_ID/staff/$STAFF_ID/trainer-profile -H "Authorization: Bearer $TOKEN" \
+  -H 'Content-Type: application/json' \
+  -d '{"bio":"Strength coach","experienceYears":8,"specializations":["STRENGTH_TRAINING"],"languages":["en","hi"],"branchIds":["'$BRANCH_ID'"]}'
+curl -s "localhost:4000/api/v1/gyms/$GYM_ID/trainers?specialization=STRENGTH_TRAINING" -H "Authorization: Bearer $TOKEN"
+```
 
 ```bash
 # Create a gym (requires a verified email); you become its OWNER
@@ -220,7 +251,8 @@ src/
     users/              /users/me
     roles/              role → permission map, GET /roles
     gyms/               gyms + branches
-    staff/              gym staff and role assignment
+    staff/              gym staff, role assignment, HR profiles (staff.guards.ts: shared rules)
+    trainers/           trainer profiles and the trainer directory
     admin/              platform-admin endpoints
     index.ts            mounts module routers under /api/v1
   integrations/         third-party adapters: mailer (log-only until the notifications phase)

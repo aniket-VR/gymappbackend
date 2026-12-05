@@ -86,7 +86,7 @@ describe('Swagger / OpenAPI', () => {
     expect(doc.components.securitySchemes).toHaveProperty('refreshCookie');
   });
 
-  it('documents every Phase 3 endpoint with bearer auth', async () => {
+  it('documents every gym-scoped endpoint with bearer auth', async () => {
     const res = await request(app).get('/api-docs.json');
     const paths = (res.body as { paths: Record<string, Record<string, { security?: unknown }>> })
       .paths;
@@ -104,6 +104,13 @@ describe('Swagger / OpenAPI', () => {
       ['/api/v1/gyms/{gymId}/staff', 'post'],
       ['/api/v1/gyms/{gymId}/staff/{staffId}', 'patch'],
       ['/api/v1/gyms/{gymId}/staff/{staffId}', 'delete'],
+      ['/api/v1/gyms/{gymId}/staff/{staffId}/profile', 'get'],
+      ['/api/v1/gyms/{gymId}/staff/{staffId}/profile', 'patch'],
+      ['/api/v1/gyms/{gymId}/trainers', 'get'],
+      ['/api/v1/gyms/{gymId}/staff/{staffId}/trainer-profile', 'get'],
+      ['/api/v1/gyms/{gymId}/staff/{staffId}/trainer-profile', 'post'],
+      ['/api/v1/gyms/{gymId}/staff/{staffId}/trainer-profile', 'patch'],
+      ['/api/v1/gyms/{gymId}/staff/{staffId}/trainer-profile', 'delete'],
       ['/api/v1/admin/gyms', 'get'],
       ['/api/v1/admin/gyms/{gymId}/status', 'patch'],
     ];

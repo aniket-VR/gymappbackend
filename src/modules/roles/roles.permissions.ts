@@ -11,6 +11,11 @@ export const PERMISSIONS = [
   'branches:write',
   'staff:read',
   'staff:manage',
+  // Employment details (job title, emergency contact, notes): personal data.
+  'staff:hr',
+  'trainers:read',
+  // Create, edit and remove any trainer profile. Trainers may always edit their own bio.
+  'trainers:manage',
 ] as const;
 
 export type Permission = (typeof PERMISSIONS)[number];
@@ -25,9 +30,18 @@ export const GYM_ROLES = [
 const ROLE_PERMISSIONS: Record<GymRole, readonly Permission[]> = {
   OWNER: PERMISSIONS,
   // Runs the gym day to day; cannot change the gym's identity (name, slug) or manage owners.
-  MANAGER: ['gym:read', 'branches:read', 'branches:write', 'staff:read', 'staff:manage'],
-  RECEPTIONIST: ['gym:read', 'branches:read', 'staff:read'],
-  TRAINER: ['gym:read', 'branches:read'],
+  MANAGER: [
+    'gym:read',
+    'branches:read',
+    'branches:write',
+    'staff:read',
+    'staff:manage',
+    'staff:hr',
+    'trainers:read',
+    'trainers:manage',
+  ],
+  RECEPTIONIST: ['gym:read', 'branches:read', 'staff:read', 'trainers:read'],
+  TRAINER: ['gym:read', 'branches:read', 'trainers:read'],
 };
 
 /**

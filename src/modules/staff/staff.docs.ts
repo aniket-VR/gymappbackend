@@ -1,6 +1,8 @@
 import type { OpenAPIRegistry, RouteConfig } from '@asteasolutions/zod-to-openapi';
 import { bearerAuth, errorResponses } from '../../utils/openapi.js';
 import { z } from '../../utils/zod.js';
+import { staffProfileResponseSchema } from './staff-profiles.types.js';
+import { updateStaffProfileBodySchema } from './staff-profiles.validation.js';
 import { staffListResponseSchema, staffResponseSchema } from './staff.types.js';
 import {
   addStaffBodySchema,
@@ -61,6 +63,34 @@ export function registerStaffDocs(registry: OpenAPIRegistry): void {
       description: `Takes effect on their next request. ${RULES}`,
       request: { params: staffParamsSchema },
       responses: { 204: { description: 'Revoked.' }, ...errorResponses(400, 401, 403, 404, 409) },
+    },
+    {
+      method: 'get',
+      path: '/api/v1/gyms/{gymId}/staff/{staffId}/profile',
+      summary: 'Get employment details · your own, or permission staff:hr',
+      description:
+        "Personal data. Anyone may read their own; reading someone else's needs `staff:hr` " +
+        '(`403 INSUFFICIENT_ROLE`). Branch-restricted callers only see staff in their branches. ' +
+        'Fields are null until first saved.',
+      request: { params: staffParamsSchema },
+      responses: {
+        200: { description: 'Employment details.', ...json(staffProfileResponseSchema) },
+        ...errorResponses(401, 403, 404),
+      },
+    },
+    {
+      method: 'patch',
+      path: '/api/v1/gyms/{gymId}/staff/{staffId}/profile',
+      summary: 'Update employment details · permission staff:hr',
+      description:
+        'Partial update; null clears a field. Seniority and branch rules as for staff ' +
+        '(`403 ROLE_NOT_MANAGEABLE`, `403 BRANCH_RESTRICTED`). `400 INVALID_DATES` if leftOn ' +
+        'is before joinedOn; `409 EMPLOYEE_CODE_TAKEN`. Pay is not stored here.',
+      request: { params: staffParamsSchema, body: json(updateStaffProfileBodySchema) },
+      responses: {
+        200: { description: 'Updated.', ...json(staffProfileResponseSchema) },
+        ...errorResponses(400, 401, 403, 404, 409),
+      },
     },
   ];
   for (const route of routes) {

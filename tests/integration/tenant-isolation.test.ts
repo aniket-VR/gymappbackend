@@ -55,6 +55,13 @@ describe.skipIf(!databaseReachable)('tenant isolation (real PostgreSQL)', () => 
       ['post', `${g}/staff`, { email: 'x@example.com', role: 'OWNER' }],
       ['patch', `${g}/staff/${gymBStaffId}`, { role: 'OWNER' }],
       ['delete', `${g}/staff/${gymBStaffId}`, undefined],
+      ['get', `${g}/staff/${gymBStaffId}/profile`, undefined],
+      ['patch', `${g}/staff/${gymBStaffId}/profile`, { jobTitle: 'Pwned' }],
+      ['get', `${g}/trainers`, undefined],
+      ['get', `${g}/staff/${gymBStaffId}/trainer-profile`, undefined],
+      ['post', `${g}/staff/${gymBStaffId}/trainer-profile`, {}],
+      ['patch', `${g}/staff/${gymBStaffId}/trainer-profile`, { bio: 'Pwned' }],
+      ['delete', `${g}/staff/${gymBStaffId}/trainer-profile`, undefined],
     ] as const;
   };
 

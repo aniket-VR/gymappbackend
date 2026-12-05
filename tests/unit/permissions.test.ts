@@ -29,6 +29,21 @@ describe('role permissions', () => {
     }
   });
 
+  it('keeps employment details (staff:hr) to OWNER and MANAGER', () => {
+    expect(GYM_ROLES.filter((role) => hasPermission(role, 'staff:hr'))).toEqual([
+      'OWNER',
+      'MANAGER',
+    ]);
+  });
+
+  it('lets every role read the trainer directory, but only OWNER/MANAGER manage it', () => {
+    expect(GYM_ROLES.every((role) => hasPermission(role, 'trainers:read'))).toBe(true);
+    expect(GYM_ROLES.filter((role) => hasPermission(role, 'trainers:manage'))).toEqual([
+      'OWNER',
+      'MANAGER',
+    ]);
+  });
+
   it('TRAINER cannot see the staff list', () => {
     expect(hasPermission('TRAINER', 'staff:read')).toBe(false);
   });

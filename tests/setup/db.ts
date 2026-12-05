@@ -32,5 +32,6 @@ export async function resetDatabase(): Promise<void> {
   }
   await ownerPrisma.$executeRaw`
     TRUNCATE TABLE users, refresh_tokens, user_tokens,
-                   gyms, gym_branches, gym_staff, gym_staff_branches CASCADE`;
+                   gyms, gym_branches, gym_staff, gym_staff_branches,
+                   staff_profiles, trainer_profiles, trainer_branches CASCADE`;
 }

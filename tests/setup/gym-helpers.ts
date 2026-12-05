@@ -70,3 +70,15 @@ export async function addStaff(
   expect(res.status).toBe(201);
   return (dataOf(res) as { id: string }).id;
 }
+
+/** Looks up a user's staff id in a gym through the staff list (as `actor`). */
+export async function staffIdOf(app: Express, actor: TestUser, gymId: string, userId: string) {
+  const res = await request(app)
+    .get(`/api/v1/gyms/${gymId}/staff?pageSize=100`)
+    .set('Authorization', actor.auth);
+  const staff = (res.body as { data: { id: string; userId: string }[] }).data.find(
+    (s) => s.userId === userId,
+  );
+  if (!staff) throw new Error('staff member not found');
+  return staff.id;
+}

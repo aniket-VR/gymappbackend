@@ -211,8 +211,9 @@ model GymBranch {
   createdAt    DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt    DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
 
-  gym         Gym              @relation(fields: [gymId], references: [id], onDelete: Restrict)
-  staffAccess GymStaffBranch[]
+  gym             Gym              @relation(fields: [gymId], references: [id], onDelete: Restrict)
+  staffAccess     GymStaffBranch[]
+  trainerBranches TrainerBranch[]
 
   /// Target of composite foreign keys, so child rows cannot point at another gym's branch.
   @@unique([gymId, id])
@@ -233,10 +234,12 @@ model GymStaff {
   createdAt DateTime       @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt DateTime       @updatedAt @map("updated_at") @db.Timestamptz(3)
 
-  gym          Gym              @relation(fields: [gymId], references: [id], onDelete: Restrict)
-  user         User             @relation("StaffUser", fields: [userId], references: [id], onDelete: Cascade)
-  addedBy      User?            @relation("StaffAddedBy", fields: [addedById], references: [id], onDelete: SetNull)
-  branchAccess GymStaffBranch[]
+  gym            Gym              @relation(fields: [gymId], references: [id], onDelete: Restrict)
+  user           User             @relation("StaffUser", fields: [userId], references: [id], onDelete: Cascade)
+  addedBy        User?            @relation("StaffAddedBy", fields: [addedById], references: [id], onDelete: SetNull)
+  branchAccess   GymStaffBranch[]
+  staffProfile   StaffProfile?
+  trainerProfile TrainerProfile?
 
   @@unique([gymId, id])
   @@unique([gymId, userId])
@@ -259,4 +262,96 @@ model GymStaffBranch {
   @@id([staffId, branchId])
   @@index([gymId, branchId])
   @@map("gym_staff_branches")
+}
+
+// ---------------------------------------------------------------------------------------------
+// Phase 4: staff employment profiles and trainers
+// ---------------------------------------------------------------------------------------------
+
+enum TrainerSpecialization {
+  STRENGTH_TRAINING
+  WEIGHT_LOSS
+  BODYBUILDING
+  CROSSFIT
+  FUNCTIONAL_TRAINING
+  YOGA
+  PILATES
+  ZUMBA
+  AEROBICS
+  CARDIO
+  MARTIAL_ARTS
+  BOXING
+  NUTRITION
+  PHYSIOTHERAPY
+  SENIOR_FITNESS
+  PRENATAL_FITNESS
+  SPORTS_CONDITIONING
+
+  @@map("trainer_specialization")
+}
+
+/// Employment details for one staff record (1:1). Personal data: readable only with the
+/// staff:hr permission or by the person themself. Pay is deliberately absent (Phase 9).
+/// RLS: visible only when app.gym_id matches.
+model StaffProfile {
+  staffId               String    @id @map("staff_id") @db.Uuid
+  gymId                 String    @map("gym_id") @db.Uuid
+  jobTitle              String?   @map("job_title") @db.VarChar(100)
+  /// The gym's own employee number. Unique within a gym.
+  employeeCode          String?   @map("employee_code") @db.VarChar(30)
+  /// Calendar dates (no time of day), so DATE rather than TIMESTAMPTZ.
+  joinedOn              DateTime? @map("joined_on") @db.Date
+  leftOn                DateTime? @map("left_on") @db.Date
+  emergencyContactName  String?   @map("emergency_contact_name") @db.VarChar(100)
+  emergencyContactPhone String?   @map("emergency_contact_phone") @db.VarChar(16)
+  notes                 String?   @db.VarChar(2000)
+  createdAt             DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt             DateTime  @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  staff GymStaff @relation(fields: [gymId, staffId], references: [gymId, id], onDelete: Cascade)
+
+  @@unique([gymId, staffId])
+  @@unique([gymId, employeeCode])
+  @@map("staff_profiles")
+}
+
+/// Optional trainer details for a staff record (any role may also train).
+/// RLS: visible only when app.gym_id matches.
+model TrainerProfile {
+  staffId         String                  @id @map("staff_id") @db.Uuid
+  gymId           String                  @map("gym_id") @db.Uuid
+  bio             String?                 @db.VarChar(2000)
+  experienceYears Int?                    @map("experience_years") @db.SmallInt
+  specializations TrainerSpecialization[] @default([])
+  /// [{ "name": "...", "issuer": "...", "year": 2021 }], validated by the API; CHECKed to be an array.
+  certifications  Json                    @default("[]") @db.JsonB
+  /// ISO 639-1 codes, e.g. ["en", "hi", "mr"].
+  languages       String[]                @default([]) @db.VarChar(2)
+  /// May appear in the public gym listing (Phase 13). Nothing is public before then.
+  isPublic        Boolean                 @default(false) @map("is_public")
+  createdAt       DateTime                @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt       DateTime                @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  staff    GymStaff        @relation(fields: [gymId, staffId], references: [gymId, id], onDelete: Cascade)
+  branches TrainerBranch[]
+
+  @@unique([gymId, staffId])
+  @@index([gymId, isPublic])
+  @@map("trainer_profiles")
+}
+
+/// Branches where a trainer works. Distinct from gym_staff_branches (access restriction): it must
+/// stay within that restriction when one exists. RLS: visible only when app.gym_id matches.
+model TrainerBranch {
+  gymId     String   @map("gym_id") @db.Uuid
+  staffId   String   @map("staff_id") @db.Uuid
+  branchId  String   @map("branch_id") @db.Uuid
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  trainer TrainerProfile @relation(fields: [gymId, staffId], references: [gymId, staffId], onDelete: Cascade)
+  branch  GymBranch      @relation(fields: [gymId, branchId], references: [gymId, id], onDelete: Cascade)
+
+  @@id([staffId, branchId])
+  @@index([gymId, branchId])
+  @@map("trainer_branches")
 }

@@ -3,6 +3,7 @@ import { authenticate } from '../../middlewares/authenticate.js';
 import { requireGymPermission } from '../../middlewares/requireGymPermission.js';
 import { validate } from '../../middlewares/validate.js';
 import { staffRouter } from '../staff/staff.routes.js';
+import { trainerProfileRouter, trainersRouter } from '../trainers/trainers.routes.js';
 import { branchesRouter } from './branches.routes.js';
 import * as gymsController from './gyms.controller.js';
 import { createGymBodySchema, updateGymBodySchema } from './gyms.validation.js';
@@ -24,4 +25,6 @@ gymsRouter.patch(
   gymsController.updateGym,
 );
 gymsRouter.use('/:gymId/branches', branchesRouter);
+gymsRouter.use('/:gymId/staff/:staffId/trainer-profile', trainerProfileRouter);
 gymsRouter.use('/:gymId/staff', staffRouter);
+gymsRouter.use('/:gymId/trainers', trainersRouter);

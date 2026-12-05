@@ -1,6 +1,8 @@
 import { Router } from 'express';
 import { requireGymPermission } from '../../middlewares/requireGymPermission.js';
 import { validate } from '../../middlewares/validate.js';
+import * as profilesController from './staff-profiles.controller.js';
+import { updateStaffProfileBodySchema } from './staff-profiles.validation.js';
 import * as staffController from './staff.controller.js';
 import {
   addStaffBodySchema,
@@ -35,4 +37,19 @@ staffRouter.delete(
   requireGymPermission('staff:manage'),
   validate({ params: staffParamsSchema }),
   staffController.revokeStaff,
+);
+
+// Employment profile. Reading your own needs only gym membership; the service enforces
+// staff:hr for anyone else's. Writing always needs staff:hr.
+staffRouter.get(
+  '/:staffId/profile',
+  requireGymPermission('gym:read'),
+  validate({ params: staffParamsSchema }),
+  profilesController.getStaffProfile,
+);
+staffRouter.patch(
+  '/:staffId/profile',
+  requireGymPermission('staff:hr'),
+  validate({ params: staffParamsSchema, body: updateStaffProfileBodySchema }),
+  profilesController.updateStaffProfile,
 );
