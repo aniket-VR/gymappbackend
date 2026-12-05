@@ -42,7 +42,11 @@ export async function listMyMemberships(userId: string): Promise<MyMembership[]>
         gym: { select: { id: true, name: true } },
         homeBranch: { select: { id: true, name: true } },
         subscriptions: {
-          include: { branch: subscriptionInclude.branch, freezes: subscriptionInclude.freezes },
+          include: {
+            branch: subscriptionInclude.branch,
+            freezes: subscriptionInclude.freezes,
+            _count: subscriptionInclude._count,
+          },
           orderBy: { startDate: 'desc' },
           take: SUBSCRIPTIONS_SHOWN,
         },

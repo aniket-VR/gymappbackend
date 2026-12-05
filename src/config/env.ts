@@ -64,8 +64,19 @@ const envSchema = z
     EMAIL_RATE_LIMIT_MAX: z.coerce.number().int().positive().default(5),
     // Web page that receives password-reset and email-verification links.
     APP_WEB_URL: originSchema.default('http://localhost:5173'),
+
+    // --- Attendance (Phase 7) ---
+    // Signs the rotating QR codes branches display for member self check-in.
+    CHECK_IN_CODE_SECRET: z.string().min(32, 'must be at least 32 characters'),
   })
   .superRefine((env, ctx) => {
+    if ([env.JWT_ACCESS_SECRET, env.JWT_REFRESH_SECRET].includes(env.CHECK_IN_CODE_SECRET)) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['CHECK_IN_CODE_SECRET'],
+        message: 'must differ from the JWT secrets',
+      });
+    }
     if (env.JWT_ACCESS_SECRET === env.JWT_REFRESH_SECRET) {
       ctx.addIssue({
         code: 'custom',
@@ -81,7 +92,13 @@ const envSchema = z
           message: 'must be at least 12 in production',
         });
       }
-      for (const key of ['JWT_ACCESS_SECRET', 'JWT_REFRESH_SECRET', 'DATABASE_URL'] as const) {
+      const secrets = [
+        'JWT_ACCESS_SECRET',
+        'JWT_REFRESH_SECRET',
+        'CHECK_IN_CODE_SECRET',
+        'DATABASE_URL',
+      ] as const;
+      for (const key of secrets) {
         if (env[key].includes(PLACEHOLDER_MARKER)) {
           ctx.addIssue({
             code: 'custom',

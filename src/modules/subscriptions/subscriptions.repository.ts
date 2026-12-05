@@ -9,6 +9,8 @@ export const subscriptionInclude = {
   branch: { select: { name: true, timezone: true } },
   freezes: { orderBy: { startDate: 'asc' } },
   member: { select: { homeBranchId: true } },
+  /** Live check-ins counted against the session limit (Phase 7). */
+  _count: { select: { checkIns: { where: { voidedAt: null } } } },
 } satisfies Prisma.MemberSubscriptionInclude;
 
 export type SubscriptionWithDetails = Prisma.MemberSubscriptionGetPayload<{

@@ -6,6 +6,7 @@ const valid = {
   DATABASE_URL: 'postgresql://user:pw@localhost:5432/db',
   JWT_ACCESS_SECRET: 'a'.repeat(32),
   JWT_REFRESH_SECRET: 'b'.repeat(32),
+  CHECK_IN_CODE_SECRET: 'c'.repeat(32),
   FRONTEND_ORIGINS: 'http://localhost:3000, https://dashboard.example.com/',
 };
 
@@ -36,6 +37,18 @@ describe('parseEnv', () => {
   it('rejects identical access and refresh secrets', () => {
     expect(() => parseEnv({ ...valid, JWT_REFRESH_SECRET: valid.JWT_ACCESS_SECRET })).toThrow(
       /must differ/,
+    );
+  });
+
+  it('requires a separate check-in code secret of at least 32 characters', () => {
+    expect(() => parseEnv({ ...valid, CHECK_IN_CODE_SECRET: undefined })).toThrow(
+      /CHECK_IN_CODE_SECRET/,
+    );
+    expect(() => parseEnv({ ...valid, CHECK_IN_CODE_SECRET: 'short' })).toThrow(
+      /CHECK_IN_CODE_SECRET/,
+    );
+    expect(() => parseEnv({ ...valid, CHECK_IN_CODE_SECRET: valid.JWT_ACCESS_SECRET })).toThrow(
+      /must differ from the JWT secrets/,
     );
   });
 

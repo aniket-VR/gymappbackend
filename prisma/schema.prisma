@@ -103,6 +103,8 @@ model User {
   ptCreditsCancelled     PtCredit[]           @relation("PtCreditCancelledBy")
   ptSessionsLogged       PtSession[]          @relation("PtSessionLoggedBy")
   ptSessionsVoided       PtSession[]          @relation("PtSessionVoidedBy")
+  checkInsRecorded       CheckIn[]            @relation("CheckInRecordedBy")
+  checkInsVoided         CheckIn[]            @relation("CheckInVoidedBy")
 
   @@map("users")
 }
@@ -231,6 +233,7 @@ model GymBranch {
   homeMembers     Member[]
   subscriptions   MemberSubscription[]
   ptCredits       PtCredit[]
+  checkIns        CheckIn[]
 
   /// Target of composite foreign keys, so child rows cannot point at another gym's branch.
   @@unique([gymId, id])
@@ -514,6 +517,7 @@ model Member {
   user            User?                @relation("MemberUser", fields: [userId], references: [id], onDelete: SetNull)
   createdBy       User?                @relation("MemberCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
   subscriptions   MemberSubscription[]
+  checkIns        CheckIn[]
 
   @@unique([gymId, id])
   @@unique([gymId, memberNumber])
@@ -545,6 +549,8 @@ model MemberSubscription {
   ptSessionsIncluded Int              @map("pt_sessions_included") @db.SmallInt
   freezeDaysAllowed  Int              @map("freeze_days_allowed") @db.SmallInt
   freezeCountAllowed Int              @map("freeze_count_allowed") @db.SmallInt
+  /// The plan's branch limit when sold (empty = every branch). Checked at check-in (Phase 7).
+  allowedBranchIds   String[]         @default([]) @map("allowed_branch_ids") @db.Uuid
   // ----- Money (paise, GST included). total = price + admission fee - discount.
   pricePaise         Int              @map("price_paise")
   /// The plan's admission fee on a member's first subscription, otherwise 0.
@@ -573,6 +579,7 @@ model MemberSubscription {
   cancelledBy User?                @relation("SubscriptionCancelledBy", fields: [cancelledById], references: [id], onDelete: SetNull)
   freezes     SubscriptionFreeze[]
   ptCredit    PtCredit?
+  checkIns    CheckIn[]
 
   @@unique([gymId, id])
   @@index([gymId, memberId, startDate])
@@ -721,4 +728,58 @@ model PtSession {
   @@index([gymId, trainerStaffId, sessionDate])
   @@index([gymId, memberId])
   @@map("pt_sessions")
+}
+
+// =============================================================================================
+// Phase 7: attendance
+// =============================================================================================
+
+enum CheckInMethod {
+  /// Checked in by staff at the front desk.
+  DESK
+  /// Self check-in: the member scanned the branch's rotating QR code in the app.
+  QR
+
+  @@map("check_in_method")
+}
+
+/// One gym visit. At most one live (not voided) check-in per member per day (exclusion
+/// constraint). Voided, never deleted. Live check-ins count against the subscription's session
+/// limit.
+/// RLS: visible when app.gym_id matches; with only app.user_id set, the member's own.
+model CheckIn {
+  id             String        @id @default(uuid(7)) @db.Uuid
+  gymId          String        @map("gym_id") @db.Uuid
+  memberId       String        @map("member_id") @db.Uuid
+  branchId       String        @map("branch_id") @db.Uuid
+  /// The subscription it was counted against; null only for an override without one.
+  subscriptionId String?       @map("subscription_id") @db.Uuid
+  /// Calendar date of the visit in the branch's time zone.
+  visitDate      DateTime      @map("visit_date") @db.Date
+  checkedInAt    DateTime      @default(now()) @map("checked_in_at") @db.Timestamptz(3)
+  method         CheckInMethod
+  /// Staff user (DESK) or the member's own account (QR).
+  recordedById   String?       @map("recorded_by_id") @db.Uuid
+  /// Set when OWNER/MANAGER let in a member the rules refused: the refusal and why it was allowed.
+  overrideCode   String?       @map("override_code") @db.VarChar(40)
+  overrideReason String?       @map("override_reason") @db.VarChar(300)
+  voidedAt       DateTime?     @map("voided_at") @db.Timestamptz(3)
+  voidedById     String?       @map("voided_by_id") @db.Uuid
+  voidReason     String?       @map("void_reason") @db.VarChar(300)
+  createdAt      DateTime      @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt      DateTime      @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  member       Member              @relation(fields: [gymId, memberId], references: [gymId, id], onDelete: Restrict)
+  branch       GymBranch           @relation(fields: [gymId, branchId], references: [gymId, id], onDelete: Restrict)
+  /// Composite FK: only checked when subscriptionId is set; never another gym's subscription.
+  subscription MemberSubscription? @relation(fields: [gymId, subscriptionId], references: [gymId, id], onDelete: Restrict)
+  recordedBy   User?               @relation("CheckInRecordedBy", fields: [recordedById], references: [id], onDelete: SetNull)
+  voidedBy     User?               @relation("CheckInVoidedBy", fields: [voidedById], references: [id], onDelete: SetNull)
+
+  @@unique([gymId, id])
+  @@index([gymId, visitDate])
+  @@index([gymId, branchId, visitDate])
+  @@index([gymId, memberId, visitDate])
+  @@index([gymId, subscriptionId])
+  @@map("check_ins")
 }

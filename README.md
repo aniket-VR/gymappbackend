@@ -3,11 +3,12 @@
 Backend API for **GymConnect**, a multi-tenant gym management platform (modular monolith).
 Node.js · TypeScript (strict) · Express 5 · PostgreSQL · Prisma 7 · Zod · Pino · Swagger · Vitest.
 
-> **Status: Phase 6b (personal training).** Authentication (Phase 2); gyms, branches,
+> **Status: Phase 7 (attendance).** Authentication (Phase 2); gyms, branches,
 > per-gym staff roles, central tenant authorization and PostgreSQL Row-Level Security (Phase 3);
 > staff HR profiles and a trainer directory (Phase 4); membership plans with GST (Phase 5);
 > members, subscriptions, freezes and the member app's "my memberships" (Phase 6a); PT packages,
-> PT credits and session logging, assigned trainers and the trainer's "my clients" (Phase 6b).
+> PT credits and session logging, assigned trainers and the trainer's "my clients" (Phase 6b);
+> member check-in at the desk or by rotating QR code, with access rules and overrides (Phase 7).
 
 ## Requirements
 
@@ -55,8 +56,8 @@ createdb -O gymconnect gymconnect_test
 
 ```bash
 cp .env.example .env
-openssl rand -hex 32     # run twice; use one value for each JWT secret
-open -e .env             # edit: JWT_ACCESS_SECRET, JWT_REFRESH_SECRET and the DB password
+openssl rand -hex 32     # run three times; one value each for the two JWT secrets and CHECK_IN_CODE_SECRET
+open -e .env             # edit: JWT_ACCESS_SECRET, JWT_REFRESH_SECRET, CHECK_IN_CODE_SECRET, DB password
 ```
 
 The password inside `DATABASE_URL` must match `POSTGRES_PASSWORD` (Docker) or the role password
@@ -120,7 +121,7 @@ it could bypass RLS it **refuses to start in production** and logs an error in d
 - Tenant tables (`gym_branches`, `gym_staff`, `gym_staff_branches`, `staff_profiles`,
   `trainer_profiles`, `trainer_branches`, `membership_plans`, `membership_plan_branches`,
   `members`, `member_subscriptions`, `subscription_freezes`, `pt_packages`, `pt_credits`,
-  `pt_sessions`, and every future one) have
+  `pt_sessions`, `check_ins`, and every future one) have
   RLS FORCEd on. Query them only inside `withTenant()` / `withUserContext()`
   (`src/config/tenancy.ts`); their repositories require a `TenantDb`, so forgetting is a compile
   error. Outside that context they return no rows.
@@ -165,7 +166,7 @@ it could bypass RLS it **refuses to start in production** and logs an error in d
 - Plans are never deleted: `PATCH {"status":"ARCHIVED"}` stops selling one, `"ACTIVE"` restores
   it. Names are unique per gym ignoring case (archived included). At most 100 active plans.
 - Edits affect future sales only: subscriptions (Phase 6) copy the plan's terms when sold.
-  Session limits are enforced at check-in (Phase 7).
+  Session limits and branch limits are enforced at check-in (see [Attendance](#attendance)).
 
 ```bash
 curl -s -X POST localhost:4000/api/v1/gyms/$GYM_ID/plans -H "Authorization: Bearer $TOKEN" \
@@ -274,6 +275,37 @@ curl -s -X POST localhost:4000/api/v1/gyms/$GYM_ID/pt-credits/$CREDIT_ID/session
 curl -s localhost:4000/api/v1/gyms/$GYM_ID/my-clients -H "Authorization: Bearer $TRAINER_TOKEN"
 ```
 
+## Attendance
+
+- **Front desk** (`POST /gyms/:gymId/check-ins {memberId, branchId}`, `attendance:write`: OWNER,
+  MANAGER, RECEPTIONIST). `GET /check-ins/eligibility?memberId&branchId` shows the decision first.
+- **Self check-in:** a screen at the branch (signed in as desk staff) shows
+  `GET /check-ins/code?branchId=` as a QR code and fetches a new one at `refreshAt` (every 30 s).
+  The member app sends it to `POST /api/v1/users/me/check-ins {code}`. Codes are HMAC-signed with
+  `CHECK_IN_CODE_SECRET` and accepted for at most 60 s; the gym and branch come from the signed code,
+  and the member is the caller's own linked record there (`404 NOT_A_MEMBER`).
+- **Rules** (same for both, in the branch's time zone): one check-in per member per day (also a
+  database constraint), a running subscription (not upcoming, expired or frozen), the plan's branch
+  limit as it was when sold (`allowedBranchIds` on the subscription), and its session limit (every
+  live check-in counts; `sessionsUsed` on subscriptions). A refusal answers `409` with the reason as
+  the code (`NO_MEMBERSHIP`, `MEMBERSHIP_EXPIRED`, `MEMBERSHIP_FROZEN`, `BRANCH_NOT_INCLUDED`,
+  `SESSION_LIMIT_REACHED`, ...) and `details[0].canOverride`.
+- **Overrides:** OWNER/MANAGER (`attendance:manage`) send `overrideReason` to let the member in
+  anyway; the refusal and reason are recorded. Archived members cannot be overridden.
+- **History:** `GET /check-ins` (`attendance:read`; filter by branch, member, dates, `status`),
+  limited to the caller's branches. `POST /check-ins/:id/void` (`attendance:manage`) keeps the record
+  but stops it counting. The member app lists its own visits at `GET /api/v1/users/me/check-ins`.
+
+```bash
+curl -s -X POST localhost:4000/api/v1/gyms/$GYM_ID/check-ins -H "Authorization: Bearer $TOKEN" \
+  -H 'Content-Type: application/json' -d '{"memberId":"'$MEMBER_ID'","branchId":"'$BRANCH_ID'"}'
+CODE=$(curl -s "localhost:4000/api/v1/gyms/$GYM_ID/check-ins/code?branchId=$BRANCH_ID" \
+  -H "Authorization: Bearer $TOKEN" | jq -r .data.code)
+# As the member (linked app account):
+curl -s -X POST localhost:4000/api/v1/users/me/check-ins -H "Authorization: Bearer $MEMBER_TOKEN" \
+  -H 'Content-Type: application/json' -d '{"code":"'$CODE'"}'
+```
+
 ## Authentication
 
 | Client                     | Access token (15 min)              | Refresh token (30 days, rotated on every use)                   |
@@ -366,6 +398,7 @@ src/
     members/            gym members, app-account links, the member app's "my memberships"
     subscriptions/      selling/renewing, freezes, cancellation; date rules in *.rules.ts
     pt/                 PT packages, PT credits and sessions, the trainer's "my clients"
+    attendance/         check-ins (desk and QR), access rules in *.rules.ts, QR codes
     admin/              platform-admin endpoints
     index.ts            mounts module routers under /api/v1
   integrations/         third-party adapters: mailer (log-only until the notifications phase)

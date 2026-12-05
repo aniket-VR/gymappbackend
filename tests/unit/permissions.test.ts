@@ -53,7 +53,13 @@ describe('role permissions', () => {
   });
 
   it('lets the front desk handle members and sales, but only OWNER/MANAGER cancel or discount freely', () => {
-    for (const permission of ['members:read', 'members:write', 'subscriptions:write'] as const) {
+    for (const permission of [
+      'members:read',
+      'members:write',
+      'subscriptions:write',
+      'attendance:read',
+      'attendance:write',
+    ] as const) {
       expect(GYM_ROLES.filter((role) => hasPermission(role, permission))).toEqual([
         'OWNER',
         'MANAGER',
@@ -64,6 +70,7 @@ describe('role permissions', () => {
       'subscriptions:cancel',
       'discounts:unlimited',
       'pt:manage',
+      'attendance:manage',
     ] as const) {
       expect(GYM_ROLES.filter((role) => hasPermission(role, permission))).toEqual([
         'OWNER',
@@ -72,8 +79,9 @@ describe('role permissions', () => {
     }
   });
 
-  it('TRAINER cannot see the staff list', () => {
+  it('TRAINER cannot see the staff list or attendance', () => {
     expect(hasPermission('TRAINER', 'staff:read')).toBe(false);
+    expect(hasPermission('TRAINER', 'attendance:read')).toBe(false);
   });
 });
 

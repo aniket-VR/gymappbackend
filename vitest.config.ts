@@ -24,6 +24,7 @@ export default defineConfig({
       DATABASE_URL: process.env['TEST_DATABASE_URL'] ?? UNREACHABLE_DATABASE_URL,
       JWT_ACCESS_SECRET: 'test-access-secret-0123456789abcdef0123456789',
       JWT_REFRESH_SECRET: 'test-refresh-secret-0123456789abcdef012345678',
+      CHECK_IN_CODE_SECRET: 'test-check-in-code-secret-0123456789abcdef01',
       FRONTEND_ORIGINS: 'http://localhost:3000,http://localhost:5173',
       RATE_LIMIT_MAX: '1000',
       AUTH_RATE_LIMIT_MAX: '1000',

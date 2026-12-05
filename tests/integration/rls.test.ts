@@ -242,6 +242,77 @@ describe.skipIf(!databaseReachable)('Row-Level Security (real PostgreSQL)', () =
     await expect(update({ sessionsUsed: 10 })).resolves.toBeTruthy();
   });
 
+  /** A check-in of the seeded member, written directly in gym A. */
+  const writeCheckIn = (data: Partial<Prisma.CheckInUncheckedCreateInput> & { memberId: string }) =>
+    withTenant({ gymId: gymA.gymId, userId: ownerA.id }, (db) =>
+      db.checkIn.create({
+        data: {
+          gymId: gymA.gymId,
+          branchId: gymA.branchId,
+          visitDate: new Date('2026-01-05'),
+          method: 'DESK',
+          ...data,
+        },
+      }),
+    );
+
+  it('isolates Phase 7 check-ins between gyms; the member app reads its own', async () => {
+    const person = await createUser(app);
+    const { member, sub } = await seedMemberInGymA(person.id);
+    const row = await writeCheckIn({ memberId: member.id, subscriptionId: sub.id });
+    expect(await prisma.checkIn.count()).toBe(0); // default deny
+    const fromB = await withTenant({ gymId: gymB.gymId, userId: ownerA.id }, async (db) => ({
+      count: await db.checkIn.count(),
+      updated: (await db.checkIn.updateMany({ where: { id: row.id }, data: { voidReason: 'x' } }))
+        .count,
+    }));
+    expect(fromB).toEqual({ count: 0, updated: 0 });
+
+    const own = await withUserContext(person.id, async (db) => ({
+      count: await db.checkIn.count(),
+      deleted: (await db.checkIn.deleteMany({})).count,
+    }));
+    expect(own).toEqual({ count: 1, deleted: 0 });
+    const stranger = await createUser(app);
+    expect(await withUserContext(stranger.id, (db) => db.checkIn.count())).toBe(0);
+  });
+
+  it('the database allows one live check-in per member per day, and consistent overrides', async () => {
+    const { member, sub } = await seedMemberInGymA(null);
+    const first = await writeCheckIn({ memberId: member.id, subscriptionId: sub.id });
+    await expect(writeCheckIn({ memberId: member.id, subscriptionId: sub.id })).rejects.toThrow(); // same day
+    await expect(
+      writeCheckIn({ memberId: member.id, visitDate: new Date('2026-01-06') }),
+    ).rejects.toThrow(); // neither a subscription nor an override
+    await expect(
+      writeCheckIn({
+        memberId: member.id,
+        visitDate: new Date('2026-01-06'),
+        method: 'QR',
+        overrideCode: 'NO_MEMBERSHIP',
+        overrideReason: 'x',
+      }),
+    ).rejects.toThrow(); // self check-ins are never overrides
+    await expect(
+      writeCheckIn({ memberId: member.id, visitDate: new Date('2026-01-06'), overrideCode: 'X' }),
+    ).rejects.toThrow(); // override without a reason
+    await expect(
+      withTenant({ gymId: gymA.gymId, userId: ownerA.id }, (db) =>
+        db.checkIn.update({ where: { id: first.id }, data: { voidedAt: new Date() } }),
+      ),
+    ).rejects.toThrow(); // void without a reason
+    // Voided, the day is free again.
+    await withTenant({ gymId: gymA.gymId, userId: ownerA.id }, (db) =>
+      db.checkIn.update({
+        where: { id: first.id },
+        data: { voidedAt: new Date(), voidReason: 'Wrong member' },
+      }),
+    );
+    await expect(
+      writeCheckIn({ memberId: member.id, subscriptionId: sub.id }),
+    ).resolves.toBeTruthy();
+  });
+
   it("the member app (user context) reads only the user's own membership, read-only", async () => {
     const person = await createUser(app);
     const { member } = await seedMemberInGymA(person.id);

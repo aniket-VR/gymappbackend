@@ -29,6 +29,11 @@ export const PERMISSIONS = [
   'discounts:unlimited',
   // Log PT sessions for any trainer and void sessions. Anyone may log sessions they delivered.
   'pt:manage',
+  // Attendance: see check-ins; check members in at the desk (and show the branch's QR code).
+  'attendance:read',
+  'attendance:write',
+  // Let in a member the check-in rules refused (with a reason), and void check-ins.
+  'attendance:manage',
 ] as const;
 
 export type Permission = (typeof PERMISSIONS)[number];
@@ -60,6 +65,9 @@ const ROLE_PERMISSIONS: Record<GymRole, readonly Permission[]> = {
     'subscriptions:cancel',
     'discounts:unlimited',
     'pt:manage',
+    'attendance:read',
+    'attendance:write',
+    'attendance:manage',
   ],
   // Front desk: registers members and sells plans (discounts capped), cannot cancel sales.
   RECEPTIONIST: [
@@ -71,6 +79,8 @@ const ROLE_PERMISSIONS: Record<GymRole, readonly Permission[]> = {
     'members:read',
     'members:write',
     'subscriptions:write',
+    'attendance:read',
+    'attendance:write',
   ],
   TRAINER: ['gym:read', 'branches:read', 'trainers:read', 'plans:read'],
 };

@@ -34,7 +34,15 @@ export const memberSubscriptionSchema = z
     startDate: z.iso.date(),
     endDate: z.iso.date().openapi({ description: 'Last day, including days added by freezes.' }),
     totalPaise: z.number().int().openapi({ description: 'Amount charged, GST included.' }),
-    sessionLimit: z.number().int().nullable(),
+    sessionLimit: z
+      .number()
+      .int()
+      .nullable()
+      .openapi({ description: 'Visits allowed; null = unlimited.' }),
+    sessionsUsed: z
+      .number()
+      .int()
+      .openapi({ description: 'Check-ins counted so far (voided excluded).' }),
     ptSessionsIncluded: z.number().int(),
     freeze: z
       .object({
@@ -54,6 +62,10 @@ export const subscriptionSchema = memberSubscriptionSchema
     memberId: z.uuid(),
     planId: z.uuid(),
     branchId: z.uuid(),
+    allowedBranchIds: z.array(z.uuid()).openapi({
+      description:
+        'Branches the plan allowed when sold; empty = every branch. Checked at check-in.',
+    }),
     pricePaise: z.number().int(),
     admissionFeePaise: z.number().int(),
     discountPaise: z.number().int(),
@@ -98,6 +110,7 @@ export function toMemberSubscriptionData(sub: SubscriptionCore): MemberSubscript
     endDate,
     totalPaise: sub.totalPaise,
     sessionLimit: sub.sessionLimit,
+    sessionsUsed: sub._count.checkIns,
     ptSessionsIncluded: sub.ptSessionsIncluded,
     freeze: {
       daysAllowed: sub.freezeDaysAllowed,
@@ -116,6 +129,7 @@ export function toSubscriptionData(sub: SubscriptionCore): SubscriptionData {
     memberId: sub.memberId,
     planId: sub.planId,
     branchId: sub.branchId,
+    allowedBranchIds: sub.allowedBranchIds,
     pricePaise: sub.pricePaise,
     admissionFeePaise: sub.admissionFeePaise,
     discountPaise: sub.discountPaise,

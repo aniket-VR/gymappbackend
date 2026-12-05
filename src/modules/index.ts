@@ -1,5 +1,6 @@
 import { Router } from 'express';
 import { adminRouter } from './admin/admin.routes.js';
+import { myCheckInsRouter } from './attendance/my-check-ins.routes.js';
 import { authRouter } from './auth/auth.routes.js';
 import { gymsRouter } from './gyms/gyms.routes.js';
 import { healthRouter } from './health/health.routes.js';
@@ -14,6 +15,7 @@ apiRouter.use('/health', healthRouter);
 apiRouter.use('/auth', authRouter);
 // Before /users so the member-app routes are matched first.
 apiRouter.use('/users/me/memberships', myMembershipsRouter);
+apiRouter.use('/users/me/check-ins', myCheckInsRouter);
 apiRouter.use('/users', usersRouter);
 apiRouter.use('/roles', rolesRouter);
 apiRouter.use('/gyms', gymsRouter);

@@ -183,6 +183,7 @@ export async function sellSubscription(
       ptSessionsIncluded: plan.ptSessionsIncluded,
       freezeDaysAllowed: plan.freezeDaysAllowed,
       freezeCountAllowed: plan.freezeCountAllowed,
+      allowedBranchIds: plan.branches.map((b) => b.branchId),
       pricePaise: plan.pricePaise,
       admissionFeePaise,
       discountPaise: input.discountPaise,

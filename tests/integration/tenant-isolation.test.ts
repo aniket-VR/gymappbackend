@@ -31,6 +31,7 @@ describe.skipIf(!databaseReachable)('tenant isolation (real PostgreSQL)', () => 
   let gymBPackageId: string;
   let gymBCreditId: string;
   let gymBSessionId: string;
+  let gymBCheckInId: string;
 
   beforeAll(async () => {
     await resetDatabase();
@@ -75,6 +76,11 @@ describe.skipIf(!databaseReachable)('tenant isolation (real PostgreSQL)', () => 
       .set('Authorization', ownerB.auth)
       .send({});
     gymBSessionId = (logged.body as { data: { sessions: { id: string }[] } }).data.sessions[0]!.id;
+    const checkIn = await request(app)
+      .post(`/api/v1/gyms/${gymB.gymId}/check-ins`)
+      .set('Authorization', ownerB.auth)
+      .send({ memberId: gymBMemberId, branchId: gymB.branchId });
+    gymBCheckInId = (checkIn.body as { data: { id: string } }).data.id;
   });
   afterEach(() => {
     vi.restoreAllMocks();
@@ -162,6 +168,16 @@ describe.skipIf(!databaseReachable)('tenant isolation (real PostgreSQL)', () => 
       ],
       ['get', `${g}/my-clients`, undefined],
       ['get', `${g}/my-clients/${gymBMemberId}`, undefined],
+      ['get', `${g}/check-ins`, undefined],
+      ['post', `${g}/check-ins`, { memberId: gymBMemberId, branchId: gymB.branchId }],
+      [
+        'get',
+        `${g}/check-ins/eligibility?memberId=${gymBMemberId}&branchId=${gymB.branchId}`,
+        undefined,
+      ],
+      ['get', `${g}/check-ins/code?branchId=${gymB.branchId}`, undefined],
+      ['get', `${g}/check-ins/${gymBCheckInId}`, undefined],
+      ['post', `${g}/check-ins/${gymBCheckInId}/void`, { reason: 'Pwned' }],
     ] as const;
   };
 
@@ -182,6 +198,21 @@ describe.skipIf(!databaseReachable)('tenant isolation (real PostgreSQL)', () => 
       ['post', `${a}/pt-credits/${gymBCreditId}/sessions`, {}, 'PT_CREDIT_NOT_FOUND'],
       ['post', `${a}/pt-credits/${gymBCreditId}/cancel`, { reason: 'x' }, 'PT_CREDIT_NOT_FOUND'],
       ['get', `${a}/members/${gymBMemberId}/pt-credits`, undefined, 'MEMBER_NOT_FOUND'],
+      ['get', `${a}/check-ins/${gymBCheckInId}`, undefined, 'CHECK_IN_NOT_FOUND'],
+      ['post', `${a}/check-ins/${gymBCheckInId}/void`, { reason: 'x' }, 'CHECK_IN_NOT_FOUND'],
+      ['get', `${a}/check-ins/code?branchId=${gymB.branchId}`, undefined, 'BRANCH_NOT_FOUND'],
+      [
+        'post',
+        `${a}/check-ins`,
+        { memberId: gymBMemberId, branchId: gymA.branchId },
+        'MEMBER_NOT_FOUND',
+      ],
+      [
+        'get',
+        `${a}/check-ins/eligibility?memberId=${gymBMemberId}&branchId=${gymA.branchId}`,
+        undefined,
+        'MEMBER_NOT_FOUND',
+      ],
     ] as const;
     for (const [method, url, body, code] of probes) {
       const req = request(app)[method](url).set('Authorization', ownerA.auth);
@@ -200,7 +231,22 @@ describe.skipIf(!databaseReachable)('tenant isolation (real PostgreSQL)', () => 
     }
   });
 
+  it("does not check gym B's members in at gym B's branch through gym A", async () => {
+    const res = await request(app)
+      .post(`/api/v1/gyms/${gymA.gymId}/check-ins`)
+      .set('Authorization', ownerA.auth)
+      .send({ memberId: gymBMemberId, branchId: gymB.branchId });
+    expect(errorOf(res).code).toBe('INVALID_BRANCH');
+  });
+
   it('did not change anything in gym B', async () => {
+    const checkIns = await request(app)
+      .get(`/api/v1/gyms/${gymB.gymId}/check-ins?status=ALL`)
+      .set('Authorization', ownerB.auth);
+    expect(checkIns.body).toMatchObject({
+      meta: { total: 1 },
+      data: [{ id: gymBCheckInId, voided: false }],
+    });
     const gym = await request(app)
       .get(`/api/v1/gyms/${gymB.gymId}`)
       .set('Authorization', ownerB.auth);
