@@ -23,6 +23,22 @@ function isBodyParserError(error: unknown): error is { type: string; status: num
   );
 }
 
+/** PostgreSQL SQLSTATE behind a Prisma error raised through the pg driver adapter, if any. */
+function postgresCodeOf(error: unknown): string | undefined {
+  const read = (value: unknown, ...path: string[]): unknown =>
+    path.reduce<unknown>(
+      (node, key) =>
+        typeof node === 'object' && node !== null
+          ? (node as Record<string, unknown>)[key]
+          : undefined,
+      value,
+    );
+  const code =
+    read(error, 'meta', 'driverAdapterError', 'cause', 'originalCode') ??
+    read(error, 'cause', 'originalCode');
+  return typeof code === 'string' ? code : undefined;
+}
+
 function normalize(error: unknown): NormalizedError {
   if (error instanceof AppError) {
     return {
@@ -58,6 +74,14 @@ function normalize(error: unknown): NormalizedError {
     if (error.code === 'P2025') {
       return { statusCode: 404, code: 'NOT_FOUND', message: 'Resource not found' };
     }
+  }
+  // Exclusion constraints (e.g. overlapping subscriptions written concurrently).
+  if (postgresCodeOf(error) === '23P01') {
+    return {
+      statusCode: 409,
+      code: 'CONFLICT',
+      message: 'This conflicts with an existing record',
+    };
   }
 
   if (isBodyParserError(error)) {

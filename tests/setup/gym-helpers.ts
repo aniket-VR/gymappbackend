@@ -82,3 +82,48 @@ export async function staffIdOf(app: Express, actor: TestUser, gymId: string, us
   if (!staff) throw new Error('staff member not found');
   return staff.id;
 }
+
+let phoneCounter = 0;
+
+/** Registers a gym member via the API; returns the member id. */
+export async function createMember(
+  app: Express,
+  actor: TestUser,
+  gymId: string,
+  homeBranchId: string,
+  extra: Record<string, unknown> = {},
+) {
+  phoneCounter += 1;
+  const res = await request(app)
+    .post(`/api/v1/gyms/${gymId}/members`)
+    .set('Authorization', actor.auth)
+    .send({
+      fullName: `Member ${phoneCounter}`,
+      phone: `+9198${String(phoneCounter).padStart(8, '0')}`,
+      homeBranchId,
+      ...extra,
+    });
+  expect(res.status).toBe(201);
+  return (dataOf(res) as { id: string }).id;
+}
+
+/** Creates a membership plan via the API; returns the plan id. */
+export async function createPlan(
+  app: Express,
+  actor: TestUser,
+  gymId: string,
+  extra: Record<string, unknown> = {},
+) {
+  const res = await request(app)
+    .post(`/api/v1/gyms/${gymId}/plans`)
+    .set('Authorization', actor.auth)
+    .send({
+      name: `Plan ${Math.random().toString(36).slice(2, 10)}`,
+      durationValue: 1,
+      durationUnit: 'MONTH',
+      pricePaise: 100000,
+      ...extra,
+    });
+  expect(res.status).toBe(201);
+  return (dataOf(res) as { id: string }).id;
+}

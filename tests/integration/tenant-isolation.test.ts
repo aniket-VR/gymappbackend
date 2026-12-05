@@ -25,6 +25,8 @@ describe.skipIf(!databaseReachable)('tenant isolation (real PostgreSQL)', () => 
   let gymB: { gymId: string; branchId: string };
   let gymBStaffId: string;
   let gymBPlanId: string;
+  let gymBMemberId: string;
+  let gymBSubscriptionId: string;
 
   beforeAll(async () => {
     await resetDatabase();
@@ -40,6 +42,16 @@ describe.skipIf(!databaseReachable)('tenant isolation (real PostgreSQL)', () => 
       .set('Authorization', ownerB.auth)
       .send({ name: 'Gold', durationValue: 1, durationUnit: 'MONTH', pricePaise: 100000 });
     gymBPlanId = (plan.body as { data: { id: string } }).data.id;
+    const member = await request(app)
+      .post(`/api/v1/gyms/${gymB.gymId}/members`)
+      .set('Authorization', ownerB.auth)
+      .send({ fullName: 'B Member', phone: '+919800000099', homeBranchId: gymB.branchId });
+    gymBMemberId = (member.body as { data: { id: string } }).data.id;
+    const sub = await request(app)
+      .post(`/api/v1/gyms/${gymB.gymId}/members/${gymBMemberId}/subscriptions`)
+      .set('Authorization', ownerB.auth)
+      .send({ planId: gymBPlanId });
+    gymBSubscriptionId = (sub.body as { data: { id: string } }).data.id;
   });
   afterEach(() => {
     vi.restoreAllMocks();
@@ -76,6 +88,26 @@ describe.skipIf(!databaseReachable)('tenant isolation (real PostgreSQL)', () => 
       ],
       ['get', `${g}/plans/${gymBPlanId}`, undefined],
       ['patch', `${g}/plans/${gymBPlanId}`, { pricePaise: 0 }],
+      ['get', `${g}/members`, undefined],
+      [
+        'post',
+        `${g}/members`,
+        { fullName: 'P', phone: '+919800000098', homeBranchId: gymB.branchId },
+      ],
+      ['get', `${g}/members/${gymBMemberId}`, undefined],
+      ['patch', `${g}/members/${gymBMemberId}`, { fullName: 'Pwned' }],
+      ['post', `${g}/members/${gymBMemberId}/account-link`, undefined],
+      ['delete', `${g}/members/${gymBMemberId}/account-link`, undefined],
+      ['get', `${g}/members/${gymBMemberId}/subscriptions`, undefined],
+      ['post', `${g}/members/${gymBMemberId}/subscriptions`, { planId: gymBPlanId }],
+      ['get', `${g}/subscriptions/${gymBSubscriptionId}`, undefined],
+      ['post', `${g}/subscriptions/${gymBSubscriptionId}/cancel`, { reason: 'Pwned' }],
+      ['post', `${g}/subscriptions/${gymBSubscriptionId}/freezes`, { days: 1 }],
+      [
+        'delete',
+        `${g}/subscriptions/${gymBSubscriptionId}/freezes/${gymBSubscriptionId}`,
+        undefined,
+      ],
     ] as const;
   };
 
@@ -107,6 +139,14 @@ describe.skipIf(!databaseReachable)('tenant isolation (real PostgreSQL)', () => 
       .get(`/api/v1/gyms/${gymB.gymId}/plans/${gymBPlanId}`)
       .set('Authorization', ownerB.auth);
     expect(plan.body).toMatchObject({ data: { name: 'Gold', pricePaise: 100000 } });
+    const sub = await request(app)
+      .get(`/api/v1/gyms/${gymB.gymId}/subscriptions/${gymBSubscriptionId}`)
+      .set('Authorization', ownerB.auth);
+    expect(sub.body).toMatchObject({ data: { status: 'ACTIVE', cancelledAt: null } });
+    const members = await request(app)
+      .get(`/api/v1/gyms/${gymB.gymId}/members`)
+      .set('Authorization', ownerB.auth);
+    expect(members.body).toMatchObject({ meta: { total: 1 }, data: [{ fullName: 'B Member' }] });
   });
 
   it('ignores attempts to name another gym in the body', async () => {

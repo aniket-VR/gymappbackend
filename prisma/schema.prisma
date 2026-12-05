@@ -94,6 +94,12 @@ model User {
   staffRoles    GymStaff[]     @relation("StaffUser")
   staffAdded    GymStaff[]     @relation("StaffAddedBy")
 
+  memberships            Member[]             @relation("MemberUser")
+  membersCreated         Member[]             @relation("MemberCreatedBy")
+  subscriptionsSold      MemberSubscription[] @relation("SubscriptionSoldBy")
+  subscriptionsCancelled MemberSubscription[] @relation("SubscriptionCancelledBy")
+  freezesCreated         SubscriptionFreeze[] @relation("FreezeCreatedBy")
+
   @@map("users")
 }
 
@@ -187,6 +193,7 @@ model Gym {
   branches        GymBranch[]
   staff           GymStaff[]
   membershipPlans MembershipPlan[]
+  members         Member[]
 
   @@index([status])
   @@index([createdById])
@@ -216,6 +223,8 @@ model GymBranch {
   staffAccess     GymStaffBranch[]
   trainerBranches TrainerBranch[]
   planBranches    MembershipPlanBranch[]
+  homeMembers     Member[]
+  subscriptions   MemberSubscription[]
 
   /// Target of composite foreign keys, so child rows cannot point at another gym's branch.
   @@unique([gymId, id])
@@ -409,8 +418,9 @@ model MembershipPlan {
   createdAt          DateTime         @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt          DateTime         @updatedAt @map("updated_at") @db.Timestamptz(3)
 
-  gym      Gym                    @relation(fields: [gymId], references: [id], onDelete: Restrict)
-  branches MembershipPlanBranch[]
+  gym           Gym                    @relation(fields: [gymId], references: [id], onDelete: Restrict)
+  branches      MembershipPlanBranch[]
+  subscriptions MemberSubscription[]
 
   @@unique([gymId, id])
   @@unique([gymId, name])
@@ -432,4 +442,144 @@ model MembershipPlanBranch {
   @@id([planId, branchId])
   @@index([gymId, branchId])
   @@map("membership_plan_branches")
+}
+
+// ---------------------------------------------------------------------------------------------
+// Phase 6a: members and subscriptions
+// ---------------------------------------------------------------------------------------------
+
+enum MemberGender {
+  MALE
+  FEMALE
+  OTHER
+
+  @@map("member_gender")
+}
+
+enum MemberStatus {
+  ACTIVE
+  /// Left the gym: hidden from lists, cannot buy plans. History is kept. Can be restored.
+  ARCHIVED
+
+  @@map("member_status")
+}
+
+/// A person registered with a gym. Exists without an app account; `userId` links it to a
+/// GymConnect account (verified email match) so the member app can show it.
+/// RLS: visible when app.gym_id matches; with only app.user_id set (member app), the user's own.
+model Member {
+  id                    String        @id @default(uuid(7)) @db.Uuid
+  gymId                 String        @map("gym_id") @db.Uuid
+  /// Sequential per gym (#1, #2, ...), shown on cards and receipts.
+  memberNumber          Int           @map("member_number")
+  homeBranchId          String        @map("home_branch_id") @db.Uuid
+  fullName              String        @map("full_name") @db.VarChar(100)
+  /// E.164. Not unique: family members often share one number.
+  phone                 String        @db.VarChar(16)
+  /// Lowercase. Used to link an app account.
+  email                 String?       @db.VarChar(254)
+  gender                MemberGender?
+  dateOfBirth           DateTime?     @map("date_of_birth") @db.Date
+  address               String?       @db.VarChar(300)
+  emergencyContactName  String?       @map("emergency_contact_name") @db.VarChar(100)
+  emergencyContactPhone String?       @map("emergency_contact_phone") @db.VarChar(16)
+  /// Staff-only notes. Never shown in the member app.
+  notes                 String?       @db.VarChar(2000)
+  joinedOn              DateTime      @map("joined_on") @db.Date
+  status                MemberStatus  @default(ACTIVE)
+  archivedAt            DateTime?     @map("archived_at") @db.Timestamptz(3)
+  userId                String?       @map("user_id") @db.Uuid
+  linkedAt              DateTime?     @map("linked_at") @db.Timestamptz(3)
+  createdById           String?       @map("created_by_id") @db.Uuid
+  createdAt             DateTime      @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt             DateTime      @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  gym           Gym                  @relation(fields: [gymId], references: [id], onDelete: Restrict)
+  homeBranch    GymBranch            @relation(fields: [gymId, homeBranchId], references: [gymId, id], onDelete: Restrict)
+  user          User?                @relation("MemberUser", fields: [userId], references: [id], onDelete: SetNull)
+  createdBy     User?                @relation("MemberCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
+  subscriptions MemberSubscription[]
+
+  @@unique([gymId, id])
+  @@unique([gymId, memberNumber])
+  /// One member record per app account per gym (unlinked rows have NULL and do not clash).
+  @@unique([gymId, userId])
+  @@index([gymId, homeBranchId])
+  @@index([gymId, phone])
+  @@index([gymId, fullName])
+  @@index([userId])
+  @@map("members")
+}
+
+/// A plan sold to a member. The plan's terms are copied at sale time, so later plan edits never
+/// change it. Dates are inclusive calendar dates in the selling branch's time zone.
+/// RLS: visible when app.gym_id matches; with only app.user_id set, the user's own.
+model MemberSubscription {
+  id                 String           @id @default(uuid(7)) @db.Uuid
+  gymId              String           @map("gym_id") @db.Uuid
+  memberId           String           @map("member_id") @db.Uuid
+  planId             String           @map("plan_id") @db.Uuid
+  /// Branch where it was sold; its time zone defines "today" for this subscription.
+  branchId           String           @map("branch_id") @db.Uuid
+  // ----- Copied from the plan when sold
+  planName           String           @map("plan_name") @db.VarChar(100)
+  durationValue      Int              @map("duration_value") @db.SmallInt
+  durationUnit       PlanDurationUnit @map("duration_unit")
+  sessionLimit       Int?             @map("session_limit") @db.SmallInt
+  ptSessionsIncluded Int              @map("pt_sessions_included") @db.SmallInt
+  freezeDaysAllowed  Int              @map("freeze_days_allowed") @db.SmallInt
+  freezeCountAllowed Int              @map("freeze_count_allowed") @db.SmallInt
+  // ----- Money (paise, GST included). total = price + admission fee - discount.
+  pricePaise         Int              @map("price_paise")
+  /// The plan's admission fee on a member's first subscription, otherwise 0.
+  admissionFeePaise  Int              @map("admission_fee_paise")
+  discountPaise      Int              @default(0) @map("discount_paise")
+  discountReason     String?          @map("discount_reason") @db.VarChar(200)
+  totalPaise         Int              @map("total_paise")
+  gstRateBps         Int              @map("gst_rate_bps") @db.SmallInt
+  // ----- Dates
+  startDate          DateTime         @map("start_date") @db.Date
+  /// End date from the plan's duration alone.
+  baseEndDate        DateTime         @map("base_end_date") @db.Date
+  /// Effective last day: baseEndDate plus days frozen.
+  endDate            DateTime         @map("end_date") @db.Date
+  soldById           String?          @map("sold_by_id") @db.Uuid
+  cancelledAt        DateTime?        @map("cancelled_at") @db.Timestamptz(3)
+  cancelledById      String?          @map("cancelled_by_id") @db.Uuid
+  cancelReason       String?          @map("cancel_reason") @db.VarChar(500)
+  createdAt          DateTime         @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt          DateTime         @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  member      Member               @relation(fields: [gymId, memberId], references: [gymId, id], onDelete: Restrict)
+  plan        MembershipPlan       @relation(fields: [gymId, planId], references: [gymId, id], onDelete: Restrict)
+  branch      GymBranch            @relation(fields: [gymId, branchId], references: [gymId, id], onDelete: Restrict)
+  soldBy      User?                @relation("SubscriptionSoldBy", fields: [soldById], references: [id], onDelete: SetNull)
+  cancelledBy User?                @relation("SubscriptionCancelledBy", fields: [cancelledById], references: [id], onDelete: SetNull)
+  freezes     SubscriptionFreeze[]
+
+  @@unique([gymId, id])
+  @@index([gymId, memberId, startDate])
+  @@index([gymId, endDate])
+  @@index([gymId, planId])
+  @@map("member_subscriptions")
+}
+
+/// A pause of a subscription (inclusive dates). Each frozen day extends the subscription by a day.
+/// RLS: visible when app.gym_id matches; with only app.user_id set, the user's own.
+model SubscriptionFreeze {
+  id             String   @id @default(uuid(7)) @db.Uuid
+  gymId          String   @map("gym_id") @db.Uuid
+  subscriptionId String   @map("subscription_id") @db.Uuid
+  startDate      DateTime @map("start_date") @db.Date
+  endDate        DateTime @map("end_date") @db.Date
+  reason         String?  @db.VarChar(200)
+  createdById    String?  @map("created_by_id") @db.Uuid
+  createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt      DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  subscription MemberSubscription @relation(fields: [gymId, subscriptionId], references: [gymId, id], onDelete: Cascade)
+  createdBy    User?              @relation("FreezeCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
+
+  @@index([gymId, subscriptionId, startDate])
+  @@map("subscription_freezes")
 }

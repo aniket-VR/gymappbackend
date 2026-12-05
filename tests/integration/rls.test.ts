@@ -1,6 +1,7 @@
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createApp } from '../../src/app.js';
 import { disconnectDatabase, prisma } from '../../src/config/database.js';
+import type { Prisma } from '../../src/generated/prisma/client.js';
 import {
   isRowLevelSecurityEnforced,
   withTenant,
@@ -48,6 +49,193 @@ describe.skipIf(!databaseReachable)('Row-Level Security (real PostgreSQL)', () =
     expect(await prisma.trainerBranch.count()).toBe(0);
     expect(await prisma.membershipPlan.count()).toBe(0);
     expect(await prisma.membershipPlanBranch.count()).toBe(0);
+    expect(await prisma.member.count()).toBe(0);
+    expect(await prisma.memberSubscription.count()).toBe(0);
+    expect(await prisma.subscriptionFreeze.count()).toBe(0);
+  });
+
+  /** A member of gym A with one subscription and one freeze, written directly. */
+  async function seedMemberInGymA(userId: string | null) {
+    return withTenant({ gymId: gymA.gymId, userId: ownerA.id }, async (db) => {
+      const plan = await db.membershipPlan.create({
+        data: {
+          gymId: gymA.gymId,
+          name: 'Gold',
+          durationValue: 1,
+          durationUnit: 'MONTH',
+          pricePaise: 1000,
+        },
+      });
+      const member = await db.member.create({
+        data: {
+          gymId: gymA.gymId,
+          memberNumber: 1,
+          homeBranchId: gymA.branchId,
+          fullName: 'Asha',
+          phone: '+919876543210',
+          joinedOn: new Date('2026-01-01'),
+          userId,
+          linkedAt: userId ? new Date() : null,
+        },
+      });
+      const sub = await db.memberSubscription.create({
+        data: {
+          gymId: gymA.gymId,
+          memberId: member.id,
+          planId: plan.id,
+          branchId: gymA.branchId,
+          planName: 'Gold',
+          durationValue: 1,
+          durationUnit: 'MONTH',
+          ptSessionsIncluded: 0,
+          freezeDaysAllowed: 5,
+          freezeCountAllowed: 1,
+          pricePaise: 1000,
+          admissionFeePaise: 0,
+          totalPaise: 1000,
+          gstRateBps: 0,
+          startDate: new Date('2026-01-01'),
+          baseEndDate: new Date('2026-01-31'),
+          endDate: new Date('2026-02-02'),
+        },
+      });
+      await db.subscriptionFreeze.create({
+        data: {
+          gymId: gymA.gymId,
+          subscriptionId: sub.id,
+          startDate: new Date('2026-01-10'),
+          endDate: new Date('2026-01-11'),
+        },
+      });
+      return { plan, member, sub };
+    });
+  }
+
+  it('isolates Phase 6 tables between gyms', async () => {
+    const { member } = await seedMemberInGymA(null);
+    const fromB = await withTenant({ gymId: gymB.gymId, userId: ownerA.id }, async (db) => ({
+      members: await db.member.count(),
+      subscriptions: await db.memberSubscription.count(),
+      freezes: await db.subscriptionFreeze.count(),
+      updated: (await db.member.updateMany({ where: { id: member.id }, data: { fullName: 'x' } }))
+        .count,
+    }));
+    expect(fromB).toEqual({ members: 0, subscriptions: 0, freezes: 0, updated: 0 });
+  });
+
+  it("the member app (user context) reads only the user's own membership, read-only", async () => {
+    const person = await createUser(app);
+    const { member } = await seedMemberInGymA(person.id);
+
+    const own = await withUserContext(person.id, async (db) => ({
+      members: await db.member.count(),
+      subscriptions: await db.memberSubscription.count(),
+      freezes: await db.subscriptionFreeze.count(),
+      branches: (await db.gymBranch.findMany()).map((b) => b.gymId),
+      plans: await db.membershipPlan.count(),
+      staff: await db.gymStaff.count(),
+    }));
+    expect(own).toEqual({
+      members: 1,
+      subscriptions: 1,
+      freezes: 1,
+      branches: [gymA.gymId], // branches of gyms they belong to, for names and time zones
+      plans: 0,
+      staff: 0,
+    });
+
+    // Self policies are read-only.
+    const writes = await withUserContext(person.id, async (db) => ({
+      updated: (await db.member.updateMany({ where: { id: member.id }, data: { fullName: 'x' } }))
+        .count,
+      deleted: (await db.subscriptionFreeze.deleteMany({})).count,
+    }));
+    expect(writes).toEqual({ updated: 0, deleted: 0 });
+
+    // Another user sees nothing.
+    const stranger = await createUser(app);
+    expect(await withUserContext(stranger.id, (db) => db.member.count())).toBe(0);
+    expect(await withUserContext(stranger.id, (db) => db.memberSubscription.count())).toBe(0);
+  });
+
+  it('self policies do not apply inside a gym context', async () => {
+    // ownerA is a member of their own gym A; inside gym B's context that row stays hidden.
+    await seedMemberInGymA(ownerA.id);
+    const fromB = await withTenant({ gymId: gymB.gymId, userId: ownerA.id }, async (db) => ({
+      members: await db.member.count(),
+      subscriptions: await db.memberSubscription.count(),
+      branches: (await db.gymBranch.findMany()).map((b) => b.gymId),
+    }));
+    expect(fromB).toEqual({ members: 0, subscriptions: 0, branches: [gymB.gymId] });
+  });
+
+  it('the database refuses overlapping live subscriptions and inconsistent money', async () => {
+    const { sub } = await seedMemberInGymA(null);
+    // Another subscription for the same member, like the seeded one unless overridden.
+    const copy = (overrides: Partial<Prisma.MemberSubscriptionUncheckedCreateInput>) =>
+      withTenant({ gymId: gymA.gymId, userId: ownerA.id }, (db) =>
+        db.memberSubscription.create({
+          data: {
+            gymId: sub.gymId,
+            memberId: sub.memberId,
+            planId: sub.planId,
+            branchId: sub.branchId,
+            planName: sub.planName,
+            durationValue: sub.durationValue,
+            durationUnit: sub.durationUnit,
+            ptSessionsIncluded: 0,
+            freezeDaysAllowed: 0,
+            freezeCountAllowed: 0,
+            pricePaise: 1000,
+            admissionFeePaise: 0,
+            totalPaise: 1000,
+            gstRateBps: 0,
+            startDate: sub.startDate,
+            baseEndDate: sub.baseEndDate,
+            endDate: sub.endDate,
+            ...overrides,
+          },
+        }),
+      );
+    await expect(
+      copy({
+        startDate: new Date('2026-02-01'),
+        baseEndDate: new Date('2026-02-28'),
+        endDate: new Date('2026-02-28'),
+      }),
+    ).rejects.toThrow();
+    await expect(
+      copy({
+        startDate: new Date('2026-03-01'),
+        baseEndDate: new Date('2026-03-31'),
+        endDate: new Date('2026-03-31'),
+        totalPaise: 5,
+      }),
+    ).rejects.toThrow();
+    await expect(
+      copy({
+        startDate: new Date('2026-03-01'),
+        baseEndDate: new Date('2026-03-31'),
+        endDate: new Date('2026-03-31'),
+        discountPaise: 10,
+        totalPaise: 990,
+      }),
+    ).rejects.toThrow(); // no reason
+    // Not overlapping, or overlapping only a cancelled one: fine.
+    await expect(
+      copy({
+        startDate: new Date('2026-03-01'),
+        baseEndDate: new Date('2026-03-31'),
+        endDate: new Date('2026-03-31'),
+      }),
+    ).resolves.toBeTruthy();
+    await withTenant({ gymId: gymA.gymId, userId: ownerA.id }, (db) =>
+      db.memberSubscription.update({
+        where: { id: sub.id },
+        data: { cancelledAt: new Date(), cancelReason: 'x' },
+      }),
+    );
+    await expect(copy({ cancelledAt: null, cancelReason: null })).resolves.toBeTruthy();
   });
 
   it('isolates Phase 5 tables (plans written in gym A are invisible and immutable from gym B)', async () => {

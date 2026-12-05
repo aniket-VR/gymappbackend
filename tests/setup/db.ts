@@ -34,5 +34,6 @@ export async function resetDatabase(): Promise<void> {
     TRUNCATE TABLE users, refresh_tokens, user_tokens,
                    gyms, gym_branches, gym_staff, gym_staff_branches,
                    staff_profiles, trainer_profiles, trainer_branches,
-                   membership_plans, membership_plan_branches CASCADE`;
+                   membership_plans, membership_plan_branches,
+                   members, member_subscriptions, subscription_freezes CASCADE`;
 }

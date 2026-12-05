@@ -3,9 +3,10 @@
 Backend API for **GymConnect**, a multi-tenant gym management platform (modular monolith).
 Node.js · TypeScript (strict) · Express 5 · PostgreSQL · Prisma 7 · Zod · Pino · Swagger · Vitest.
 
-> **Status: Phase 5 (membership plans).** Authentication (Phase 2); gyms, branches, per-gym staff
-> roles, central tenant authorization and PostgreSQL Row-Level Security (Phase 3); staff HR
-> profiles and a trainer directory (Phase 4); membership plans with GST (Phase 5).
+> **Status: Phase 6a (members and subscriptions).** Authentication (Phase 2); gyms, branches,
+> per-gym staff roles, central tenant authorization and PostgreSQL Row-Level Security (Phase 3);
+> staff HR profiles and a trainer directory (Phase 4); membership plans with GST (Phase 5);
+> members, subscriptions, freezes and the member app's "my memberships" (Phase 6a).
 
 ## Requirements
 
@@ -116,8 +117,8 @@ it could bypass RLS it **refuses to start in production** and logs an error in d
   request. Not staff (or revoked) → `404 GYM_NOT_FOUND`; gym suspended → `403 GYM_SUSPENDED`; role
   lacks the permission → `403 INSUFFICIENT_ROLE`. It sets `req.tenant` (`getTenant(req)`).
 - Tenant tables (`gym_branches`, `gym_staff`, `gym_staff_branches`, `staff_profiles`,
-  `trainer_profiles`, `trainer_branches`, `membership_plans`, `membership_plan_branches`, and every
-  future one) have
+  `trainer_profiles`, `trainer_branches`, `membership_plans`, `membership_plan_branches`,
+  `members`, `member_subscriptions`, `subscription_freezes`, and every future one) have
   RLS FORCEd on. Query them only inside `withTenant()` / `withUserContext()`
   (`src/config/tenancy.ts`); their repositories require a `TenantDb`, so forgetting is a compile
   error. Outside that context they return no rows.
@@ -191,6 +192,43 @@ curl -s localhost:4000/api/v1/gyms/mine -H "Authorization: Bearer $TOKEN"
 # Add an existing user as staff, limited to one branch
 curl -s -X POST localhost:4000/api/v1/gyms/$GYM_ID/staff -H "Authorization: Bearer $TOKEN" \
   -H 'Content-Type: application/json' -d '{"email":"trainer@example.com","role":"TRAINER","branchIds":["'$BRANCH_ID'"]}'
+```
+
+## Members and subscriptions
+
+- **Members** (`/gyms/:gymId/members`) are the gym's own records: name, E.164 phone, optional
+  email, home branch, and a per-gym member number. No app account is needed. Members are archived
+  (`PATCH {"status":"ARCHIVED"}`), never deleted, and not while a subscription is running.
+  `members:read` / `members:write`: OWNER, MANAGER, RECEPTIONIST (trainers get their own clients in
+  Phase 6b). Branch-restricted staff see members whose home branch is one of theirs.
+- **App accounts:** `POST /members/:memberId/account-link` links the _verified_ GymConnect account
+  that uses the member's email. The member app then lists it at `GET /api/v1/users/me/memberships`
+  (no staff notes, discount reasons or staff ids), and the member can unlink with
+  `DELETE /api/v1/users/me/memberships/:memberId`. Those reads run with only the user in context;
+  `member_self_read` RLS policies expose just their own rows (never inside a gym context).
+- **Selling** (`POST /members/:memberId/subscriptions`, `subscriptions:write`) copies the plan's
+  terms, so plan edits never change sold subscriptions. Without `startDate` it starts the day after
+  the member's current subscription ends (a renewal) or today. The admission fee applies to a
+  member's first live subscription. Subscriptions of one member never overlap (checked under a row
+  lock, and by a PostgreSQL exclusion constraint). Discounts need a reason; above 10% they need
+  `discounts:unlimited` (OWNER, MANAGER). Payment is recorded in Phase 8.
+- **Dates** are calendar dates (`YYYY-MM-DD`, inclusive) in the selling branch's time zone.
+  A 1-month plan from 15 Jan ends 14 Feb; from 31 Jan it ends on the last day of February.
+  Status (`UPCOMING`, `ACTIVE`, `FROZEN`, `EXPIRED`, `CANCELLED`) is computed from the dates.
+- **Freezes** (`POST /subscriptions/:id/freezes`): only after the subscription starts, never in the
+  past, within the plan's freeze days and count. Each frozen day extends the subscription and any
+  queued renewal. `DELETE /subscriptions/:id/freezes/:freezeId` ends a freeze early and returns
+  the unused days. **Cancelling** (`POST /subscriptions/:id/cancel`) needs `subscriptions:cancel`.
+
+```bash
+MEMBER_ID=$(curl -s -X POST localhost:4000/api/v1/gyms/$GYM_ID/members -H "Authorization: Bearer $TOKEN" \
+  -H 'Content-Type: application/json' \
+  -d '{"fullName":"Asha Patil","phone":"+919876543210","email":"asha@example.com","homeBranchId":"'$BRANCH_ID'"}' | jq -r .data.id)
+SUB_ID=$(curl -s -X POST localhost:4000/api/v1/gyms/$GYM_ID/members/$MEMBER_ID/subscriptions -H "Authorization: Bearer $TOKEN" \
+  -H 'Content-Type: application/json' -d '{"planId":"'$PLAN_ID'","discountPaise":10000,"discountReason":"Festival offer"}' | jq -r .data.id)
+curl -s -X POST localhost:4000/api/v1/gyms/$GYM_ID/subscriptions/$SUB_ID/freezes -H "Authorization: Bearer $TOKEN" \
+  -H 'Content-Type: application/json' -d '{"days":7,"reason":"Travelling"}'
+curl -s "localhost:4000/api/v1/gyms/$GYM_ID/members?search=asha" -H "Authorization: Bearer $TOKEN"
 ```
 
 ## Authentication
@@ -282,10 +320,13 @@ src/
     staff/              gym staff, role assignment, HR profiles (staff.guards.ts: shared rules)
     trainers/           trainer profiles and the trainer directory
     plans/              membership plans (pricing, GST, freeze/session/PT allowances)
+    members/            gym members, app-account links, the member app's "my memberships"
+    subscriptions/      selling/renewing, freezes, cancellation; date rules in *.rules.ts
     admin/              platform-admin endpoints
     index.ts            mounts module routers under /api/v1
   integrations/         third-party adapters: mailer (log-only until the notifications phase)
-  utils/                AppError classes, zod (OpenAPI-enabled), password, openapi, money (GST)
+  utils/                AppError classes, zod (OpenAPI-enabled), password, openapi, money (GST),
+                        dates (calendar dates, time zones, plan end dates)
 scripts/                create-admin.ts, create-app-db-user.ts
   types/                shared API response types
   generated/            Prisma client (git-ignored, created by `prisma generate`)

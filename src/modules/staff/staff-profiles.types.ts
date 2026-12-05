@@ -1,4 +1,5 @@
 import type { StaffProfile } from '../../generated/prisma/client.js';
+import { toCalendarDate } from '../../utils/dates.js';
 import { z } from '../../utils/zod.js';
 
 export const staffProfileSchema = z
@@ -17,9 +18,8 @@ export const staffProfileSchema = z
 
 export type StaffProfileData = z.infer<typeof staffProfileSchema>;
 
-/** DATE columns come back as UTC midnight; send them as plain YYYY-MM-DD. */
-export const toCalendarDate = (date: Date | null) => date?.toISOString().slice(0, 10) ?? null;
-export const fromCalendarDate = (value: string) => new Date(`${value}T00:00:00.000Z`);
+// DATE columns come back as UTC midnight; they are sent as plain YYYY-MM-DD (src/utils/dates.ts).
+export { fromCalendarDate, toCalendarDate } from '../../utils/dates.js';
 
 /** Every staff member "has" a profile; before it is first saved, all fields are null. */
 export function toStaffProfileData(

@@ -19,6 +19,14 @@ export const PERMISSIONS = [
   // Membership plans: everyone at the desk needs to see what is on sale; pricing is managers'.
   'plans:read',
   'plans:manage',
+  // Member records (personal data). Trainers get access to their own clients in Phase 6b.
+  'members:read',
+  'members:write',
+  // Sell (and renew) subscriptions, freeze and unfreeze them.
+  'subscriptions:write',
+  'subscriptions:cancel',
+  // Discounts above MAX_DISCOUNT_BPS_WITHOUT_APPROVAL of the amount.
+  'discounts:unlimited',
 ] as const;
 
 export type Permission = (typeof PERMISSIONS)[number];
@@ -44,8 +52,23 @@ const ROLE_PERMISSIONS: Record<GymRole, readonly Permission[]> = {
     'trainers:manage',
     'plans:read',
     'plans:manage',
+    'members:read',
+    'members:write',
+    'subscriptions:write',
+    'subscriptions:cancel',
+    'discounts:unlimited',
   ],
-  RECEPTIONIST: ['gym:read', 'branches:read', 'staff:read', 'trainers:read', 'plans:read'],
+  // Front desk: registers members and sells plans (discounts capped), cannot cancel sales.
+  RECEPTIONIST: [
+    'gym:read',
+    'branches:read',
+    'staff:read',
+    'trainers:read',
+    'plans:read',
+    'members:read',
+    'members:write',
+    'subscriptions:write',
+  ],
   TRAINER: ['gym:read', 'branches:read', 'trainers:read', 'plans:read'],
 };
 

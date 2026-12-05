@@ -52,6 +52,22 @@ describe('role permissions', () => {
     ]);
   });
 
+  it('lets the front desk handle members and sales, but only OWNER/MANAGER cancel or discount freely', () => {
+    for (const permission of ['members:read', 'members:write', 'subscriptions:write'] as const) {
+      expect(GYM_ROLES.filter((role) => hasPermission(role, permission))).toEqual([
+        'OWNER',
+        'MANAGER',
+        'RECEPTIONIST',
+      ]);
+    }
+    for (const permission of ['subscriptions:cancel', 'discounts:unlimited'] as const) {
+      expect(GYM_ROLES.filter((role) => hasPermission(role, permission))).toEqual([
+        'OWNER',
+        'MANAGER',
+      ]);
+    }
+  });
+
   it('TRAINER cannot see the staff list', () => {
     expect(hasPermission('TRAINER', 'staff:read')).toBe(false);
   });
