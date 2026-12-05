@@ -25,7 +25,8 @@
     "db:status": "prisma migrate status",
     "db:studio": "prisma studio",
     "postinstall": "prisma generate",
-    "admin:create": "tsx scripts/create-admin.ts"
+    "admin:create": "tsx scripts/create-admin.ts",
+    "db:create-app-user": "tsx scripts/create-app-db-user.ts"
   },
   "dependencies": {
     "@asteasolutions/zod-to-openapi": "^9.1.0",

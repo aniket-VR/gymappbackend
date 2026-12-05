@@ -1,6 +1,10 @@
 import { OpenAPIRegistry, OpenApiGeneratorV31 } from '@asteasolutions/zod-to-openapi';
+import { registerAdminDocs } from '../modules/admin/admin.docs.js';
 import { registerAuthDocs } from '../modules/auth/auth.docs.js';
+import { registerGymsDocs } from '../modules/gyms/gyms.docs.js';
 import { registerHealthDocs } from '../modules/health/health.docs.js';
+import { registerRolesDocs } from '../modules/roles/roles.docs.js';
+import { registerStaffDocs } from '../modules/staff/staff.docs.js';
 import { registerUsersDocs } from '../modules/users/users.docs.js';
 import { errorResponseSchema } from '../utils/openapi.js';
 import { appInfo } from './app-info.js';
@@ -20,6 +24,10 @@ export function buildOpenApiDocument() {
   registerHealthDocs(registry);
   registerAuthDocs(registry);
   registerUsersDocs(registry);
+  registerRolesDocs(registry);
+  registerGymsDocs(registry);
+  registerStaffDocs(registry);
+  registerAdminDocs(registry);
 
   return new OpenApiGeneratorV31(registry.definitions).generateDocument({
     openapi: '3.1.0',

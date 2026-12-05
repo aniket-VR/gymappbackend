@@ -1,0 +1,56 @@
+import type { GymRole } from '../../generated/prisma/client.js';
+
+/**
+ * Every gym-scoped permission. Routes ask for one with requireGymPermission(...). Later phases
+ * add their own (e.g. 'members:write', 'payments:collect') here, next to the code that uses them.
+ */
+export const PERMISSIONS = [
+  'gym:read',
+  'gym:update',
+  'branches:read',
+  'branches:write',
+  'staff:read',
+  'staff:manage',
+] as const;
+
+export type Permission = (typeof PERMISSIONS)[number];
+
+export const GYM_ROLES = [
+  'OWNER',
+  'MANAGER',
+  'RECEPTIONIST',
+  'TRAINER',
+] as const satisfies readonly GymRole[];
+
+const ROLE_PERMISSIONS: Record<GymRole, readonly Permission[]> = {
+  OWNER: PERMISSIONS,
+  // Runs the gym day to day; cannot change the gym's identity (name, slug) or manage owners.
+  MANAGER: ['gym:read', 'branches:read', 'branches:write', 'staff:read', 'staff:manage'],
+  RECEPTIONIST: ['gym:read', 'branches:read', 'staff:read'],
+  TRAINER: ['gym:read', 'branches:read'],
+};
+
+/**
+ * Seniority for staff management: you can only add, change or revoke staff whose role ranks
+ * strictly below yours, and only grant such roles. OWNER is the exception and may manage
+ * anyone, including other owners.
+ */
+const ROLE_RANK: Record<GymRole, number> = { OWNER: 3, MANAGER: 2, RECEPTIONIST: 1, TRAINER: 1 };
+
+export function permissionsOf(role: GymRole): readonly Permission[] {
+  return ROLE_PERMISSIONS[role];
+}
+
+export function hasPermission(role: GymRole, permission: Permission): boolean {
+  return ROLE_PERMISSIONS[role].includes(permission);
+}
+
+export function rankOf(role: GymRole): number {
+  return ROLE_RANK[role];
+}
+
+/** Whether a staff member with `actor` role may manage (or grant) the `target` role. */
+export function canManageRole(actor: GymRole, target: GymRole): boolean {
+  if (!hasPermission(actor, 'staff:manage')) return false;
+  return actor === 'OWNER' || ROLE_RANK[target] < ROLE_RANK[actor];
+}

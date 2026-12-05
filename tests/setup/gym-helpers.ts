@@ -1,0 +1,72 @@
+import type { Express } from 'express';
+import request from 'supertest';
+import { expect } from 'vitest';
+import { prisma } from '../../src/config/database.js';
+import { dataOf, registerMobileUser } from './auth-helpers.js';
+
+export interface TestUser {
+  id: string;
+  email: string;
+  token: string;
+  auth: string;
+}
+
+/** Registers a user and marks their email verified (users is not an RLS table). */
+export async function createUser(app: Express): Promise<TestUser> {
+  const session = await registerMobileUser(app);
+  await prisma.user.update({
+    where: { id: session.user.id },
+    data: { emailVerifiedAt: new Date() },
+  });
+  return {
+    id: session.user.id,
+    email: session.email,
+    token: session.accessToken,
+    auth: `Bearer ${session.accessToken}`,
+  };
+}
+
+export const branchInput = (name = 'Main Branch') => ({
+  name,
+  addressLine1: '12 Karve Road',
+  city: 'Pune',
+  state: 'Maharashtra',
+  postalCode: '411038',
+});
+
+/** Creates a gym owned by `owner`; returns its id and first branch id. */
+export async function createGym(app: Express, owner: TestUser, name = 'Iron Temple') {
+  const res = await request(app)
+    .post('/api/v1/gyms')
+    .set('Authorization', owner.auth)
+    .send({ name, branch: branchInput() });
+  expect(res.status).toBe(201);
+  const data = dataOf(res) as { gym: { id: string }; branch: { id: string } };
+  return { gymId: data.gym.id, branchId: data.branch.id };
+}
+
+export async function addBranch(app: Express, actor: TestUser, gymId: string, name: string) {
+  const res = await request(app)
+    .post(`/api/v1/gyms/${gymId}/branches`)
+    .set('Authorization', actor.auth)
+    .send(branchInput(name));
+  expect(res.status).toBe(201);
+  return (dataOf(res) as { id: string }).id;
+}
+
+/** Adds `user` to the gym's staff via the API; returns the staff id. */
+export async function addStaff(
+  app: Express,
+  actor: TestUser,
+  gymId: string,
+  user: TestUser,
+  role: string,
+  branchIds?: string[],
+) {
+  const res = await request(app)
+    .post(`/api/v1/gyms/${gymId}/staff`)
+    .set('Authorization', actor.auth)
+    .send({ email: user.email, role, ...(branchIds ? { branchIds } : {}) });
+  expect(res.status).toBe(201);
+  return (dataOf(res) as { id: string }).id;
+}

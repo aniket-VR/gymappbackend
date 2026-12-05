@@ -12,6 +12,9 @@
 //   - Table names:   snake_case via @@map, column names snake_case via @map
 //   - CHECK constraints are written by hand in the migration SQL (Prisma cannot express them);
 //     Prisma leaves them alone in later migrations.
+//   - Tenant tables carry gym_id, have Row-Level Security FORCEd on, and get a policy in the
+//     migration that creates them (see the Phase 3 migration). Query them only through
+//     withTenant() / withUserContext() in src/config/tenancy.ts.
 
 generator client {
   provider = "prisma-client"
@@ -87,6 +90,9 @@ model User {
 
   refreshTokens RefreshToken[]
   userTokens    UserToken[]
+  gymsCreated   Gym[]          @relation("GymCreatedBy")
+  staffRoles    GymStaff[]     @relation("StaffUser")
+  staffAdded    GymStaff[]     @relation("StaffAddedBy")
 
   @@map("users")
 }
@@ -133,4 +139,124 @@ model UserToken {
   @@index([userId, purpose])
   @@index([expiresAt])
   @@map("user_tokens")
+}
+
+// ---------------------------------------------------------------------------------------------
+// Phase 3: gyms, branches and staff (tenancy)
+// ---------------------------------------------------------------------------------------------
+
+enum GymStatus {
+  ACTIVE
+  SUSPENDED
+
+  @@map("gym_status")
+}
+
+/// Fixed staff roles. Their permissions live in src/modules/roles/roles.permissions.ts.
+enum GymRole {
+  OWNER
+  MANAGER
+  RECEPTIONIST
+  TRAINER
+
+  @@map("gym_role")
+}
+
+enum GymStaffStatus {
+  ACTIVE
+  REVOKED
+
+  @@map("gym_staff_status")
+}
+
+/// The tenant. Not itself under RLS: it is the registry of tenants (like `users`), read by id
+/// after authorization, and listed only by platform administrators.
+model Gym {
+  id          String    @id @default(uuid(7)) @db.Uuid
+  name        String    @db.VarChar(120)
+  /// URL-friendly unique handle, e.g. "iron-temple-pune" (CHECK-constrained format).
+  slug        String    @unique @db.VarChar(60)
+  status      GymStatus @default(ACTIVE)
+  email       String?   @db.VarChar(254)
+  phone       String?   @db.VarChar(16)
+  createdById String?   @map("created_by_id") @db.Uuid
+  createdAt   DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt   DateTime  @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  createdBy User?       @relation("GymCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
+  branches  GymBranch[]
+  staff     GymStaff[]
+
+  @@index([status])
+  @@index([createdById])
+  @@map("gyms")
+}
+
+/// RLS: visible only when app.gym_id matches.
+model GymBranch {
+  id           String   @id @default(uuid(7)) @db.Uuid
+  gymId        String   @map("gym_id") @db.Uuid
+  name         String   @db.VarChar(120)
+  addressLine1 String   @map("address_line1") @db.VarChar(200)
+  addressLine2 String?  @map("address_line2") @db.VarChar(200)
+  city         String   @db.VarChar(100)
+  state        String   @db.VarChar(100)
+  postalCode   String   @map("postal_code") @db.VarChar(20)
+  /// ISO 3166-1 alpha-2, e.g. "IN".
+  countryCode  String   @default("IN") @map("country_code") @db.Char(2)
+  /// IANA time zone used to interpret local times (opening hours, daily reports).
+  timezone     String   @default("Asia/Kolkata") @db.VarChar(64)
+  phone        String?  @db.VarChar(16)
+  isActive     Boolean  @default(true) @map("is_active")
+  createdAt    DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt    DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  gym         Gym              @relation(fields: [gymId], references: [id], onDelete: Restrict)
+  staffAccess GymStaffBranch[]
+
+  /// Target of composite foreign keys, so child rows cannot point at another gym's branch.
+  @@unique([gymId, id])
+  @@unique([gymId, name])
+  @@map("gym_branches")
+}
+
+/// A user's role in one gym. RLS: visible when app.gym_id matches, or when the row belongs to
+/// app.user_id (so a user can list their own gyms).
+model GymStaff {
+  id        String         @id @default(uuid(7)) @db.Uuid
+  gymId     String         @map("gym_id") @db.Uuid
+  userId    String         @map("user_id") @db.Uuid
+  role      GymRole
+  status    GymStaffStatus @default(ACTIVE)
+  addedById String?        @map("added_by_id") @db.Uuid
+  revokedAt DateTime?      @map("revoked_at") @db.Timestamptz(3)
+  createdAt DateTime       @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt DateTime       @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  gym          Gym              @relation(fields: [gymId], references: [id], onDelete: Restrict)
+  user         User             @relation("StaffUser", fields: [userId], references: [id], onDelete: Cascade)
+  addedBy      User?            @relation("StaffAddedBy", fields: [addedById], references: [id], onDelete: SetNull)
+  branchAccess GymStaffBranch[]
+
+  @@unique([gymId, id])
+  @@unique([gymId, userId])
+  @@index([userId])
+  @@index([gymId, role, status])
+  @@map("gym_staff")
+}
+
+/// Restricts a staff member to specific branches. No rows = access to every branch.
+/// RLS: visible only when app.gym_id matches.
+model GymStaffBranch {
+  gymId     String   @map("gym_id") @db.Uuid
+  staffId   String   @map("staff_id") @db.Uuid
+  branchId  String   @map("branch_id") @db.Uuid
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  staff  GymStaff  @relation(fields: [gymId, staffId], references: [gymId, id], onDelete: Cascade)
+  branch GymBranch @relation(fields: [gymId, branchId], references: [gymId, id], onDelete: Cascade)
+
+  @@id([staffId, branchId])
+  @@index([gymId, branchId])
+  @@map("gym_staff_branches")
 }

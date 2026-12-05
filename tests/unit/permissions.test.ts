@@ -1,0 +1,54 @@
+import { describe, expect, it } from 'vitest';
+import {
+  canManageRole,
+  GYM_ROLES,
+  hasPermission,
+  PERMISSIONS,
+} from '../../src/modules/roles/roles.permissions.js';
+
+describe('role permissions', () => {
+  it('gives OWNER every permission', () => {
+    for (const permission of PERMISSIONS) expect(hasPermission('OWNER', permission)).toBe(true);
+  });
+
+  it('keeps gym identity changes owner-only', () => {
+    expect(GYM_ROLES.filter((role) => hasPermission(role, 'gym:update'))).toEqual(['OWNER']);
+  });
+
+  it('lets only OWNER and MANAGER manage staff', () => {
+    expect(GYM_ROLES.filter((role) => hasPermission(role, 'staff:manage'))).toEqual([
+      'OWNER',
+      'MANAGER',
+    ]);
+  });
+
+  it('gives every role read access to the gym and its branches', () => {
+    for (const role of GYM_ROLES) {
+      expect(hasPermission(role, 'gym:read')).toBe(true);
+      expect(hasPermission(role, 'branches:read')).toBe(true);
+    }
+  });
+
+  it('TRAINER cannot see the staff list', () => {
+    expect(hasPermission('TRAINER', 'staff:read')).toBe(false);
+  });
+});
+
+describe('canManageRole', () => {
+  it('OWNER may manage anyone, including other owners', () => {
+    for (const role of GYM_ROLES) expect(canManageRole('OWNER', role)).toBe(true);
+  });
+
+  it('MANAGER may manage only roles below MANAGER', () => {
+    expect(canManageRole('MANAGER', 'RECEPTIONIST')).toBe(true);
+    expect(canManageRole('MANAGER', 'TRAINER')).toBe(true);
+    expect(canManageRole('MANAGER', 'MANAGER')).toBe(false);
+    expect(canManageRole('MANAGER', 'OWNER')).toBe(false);
+  });
+
+  it('roles without staff:manage cannot manage anyone', () => {
+    for (const actor of ['RECEPTIONIST', 'TRAINER'] as const) {
+      for (const role of GYM_ROLES) expect(canManageRole(actor, role)).toBe(false);
+    }
+  });
+});

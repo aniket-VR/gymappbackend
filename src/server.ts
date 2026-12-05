@@ -1,6 +1,7 @@
 import { checkDatabaseConnection, disconnectDatabase } from './config/database.js';
 import { env } from './config/env.js';
 import { logger } from './config/logger.js';
+import { isRowLevelSecurityEnforced } from './config/tenancy.js';
 import { createApp } from './app.js';
 
 const SHUTDOWN_TIMEOUT_MS = 10_000;
@@ -14,10 +15,25 @@ const server = app.listen(env.PORT, () => {
   }
 
   // Report database status at boot, but keep serving: /api/v1/health reports "degraded".
-  void checkDatabaseConnection().then((up) => {
-    if (up) logger.info('Database connection OK');
-    else
+  void checkDatabaseConnection().then(async (up) => {
+    if (!up) {
       logger.warn('Database is not reachable - check DATABASE_URL and that PostgreSQL is running');
+      return;
+    }
+    logger.info('Database connection OK');
+
+    // A superuser / BYPASSRLS role would silently disable tenant isolation in the database.
+    if (!(await isRowLevelSecurityEnforced())) {
+      const message =
+        'DATABASE_URL connects as a role that BYPASSES Row-Level Security. Use a dedicated role ' +
+        '(npm run db:create-app-user). See README > Database roles.';
+      if (env.isProduction) {
+        logger.fatal(message);
+        shutdown('row-level security not enforced', 1);
+      } else {
+        logger.error(message);
+      }
+    }
   });
 });
 

@@ -1,0 +1,27 @@
+import { Router } from 'express';
+import { authenticate } from '../../middlewares/authenticate.js';
+import { requireGymPermission } from '../../middlewares/requireGymPermission.js';
+import { validate } from '../../middlewares/validate.js';
+import { staffRouter } from '../staff/staff.routes.js';
+import { branchesRouter } from './branches.routes.js';
+import * as gymsController from './gyms.controller.js';
+import { createGymBodySchema, updateGymBodySchema } from './gyms.validation.js';
+
+export const gymsRouter = Router();
+
+gymsRouter.use(authenticate);
+
+// Not gym-scoped: any signed-in user.
+gymsRouter.post('/', validate({ body: createGymBodySchema }), gymsController.createGym);
+gymsRouter.get('/mine', gymsController.listMyGyms);
+
+// Gym-scoped: every route below names the permission it needs.
+gymsRouter.get('/:gymId', requireGymPermission('gym:read'), gymsController.getGym);
+gymsRouter.patch(
+  '/:gymId',
+  requireGymPermission('gym:update'),
+  validate({ body: updateGymBodySchema }),
+  gymsController.updateGym,
+);
+gymsRouter.use('/:gymId/branches', branchesRouter);
+gymsRouter.use('/:gymId/staff', staffRouter);

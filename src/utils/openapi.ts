@@ -20,8 +20,8 @@ export const errorResponseSchema = z
 const ERROR_DESCRIPTIONS = {
   400: 'The request is invalid (see `error.code` and `error.details`).',
   401: 'Missing, invalid or expired credentials.',
-  403: 'Authenticated but not allowed (e.g. `ACCOUNT_SUSPENDED`, `UNTRUSTED_ORIGIN`).',
-  404: 'Resource not found.',
+  403: 'Authenticated but not allowed (see `error.code`, e.g. `INSUFFICIENT_ROLE`).',
+  404: 'Not found, or not visible to you (e.g. `GYM_NOT_FOUND`).',
   409: 'Conflicts with existing data (e.g. `EMAIL_TAKEN`).',
   429: 'Rate limit exceeded. Retry after the `Retry-After` header.',
 } as const;

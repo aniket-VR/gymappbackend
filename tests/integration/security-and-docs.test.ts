@@ -85,4 +85,30 @@ describe('Swagger / OpenAPI', () => {
     expect(doc.components.securitySchemes).toHaveProperty('bearerAuth');
     expect(doc.components.securitySchemes).toHaveProperty('refreshCookie');
   });
+
+  it('documents every Phase 3 endpoint with bearer auth', async () => {
+    const res = await request(app).get('/api-docs.json');
+    const paths = (res.body as { paths: Record<string, Record<string, { security?: unknown }>> })
+      .paths;
+    const expected: [string, string][] = [
+      ['/api/v1/roles', 'get'],
+      ['/api/v1/gyms', 'post'],
+      ['/api/v1/gyms/mine', 'get'],
+      ['/api/v1/gyms/{gymId}', 'get'],
+      ['/api/v1/gyms/{gymId}', 'patch'],
+      ['/api/v1/gyms/{gymId}/branches', 'get'],
+      ['/api/v1/gyms/{gymId}/branches', 'post'],
+      ['/api/v1/gyms/{gymId}/branches/{branchId}', 'get'],
+      ['/api/v1/gyms/{gymId}/branches/{branchId}', 'patch'],
+      ['/api/v1/gyms/{gymId}/staff', 'get'],
+      ['/api/v1/gyms/{gymId}/staff', 'post'],
+      ['/api/v1/gyms/{gymId}/staff/{staffId}', 'patch'],
+      ['/api/v1/gyms/{gymId}/staff/{staffId}', 'delete'],
+      ['/api/v1/admin/gyms', 'get'],
+      ['/api/v1/admin/gyms/{gymId}/status', 'patch'],
+    ];
+    for (const [path, method] of expected) {
+      expect(paths[path]?.[method]?.security, `${method} ${path}`).toEqual([{ bearerAuth: [] }]);
+    }
+  });
 });

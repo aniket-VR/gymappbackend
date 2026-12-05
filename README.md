@@ -3,8 +3,8 @@
 Backend API for **GymConnect**, a multi-tenant gym management platform (modular monolith).
 Node.js · TypeScript (strict) · Express 5 · PostgreSQL · Prisma 7 · Zod · Pino · Swagger · Vitest.
 
-> **Status: Phase 2 (authentication and users).** Accounts, login, rotating refresh tokens, password
-> reset, email verification and `/users/me`. Gyms, tenancy and gym roles arrive in Phase 3.
+> **Status: Phase 3 (gyms, branches, tenancy, roles).** Authentication (Phase 2) plus gyms, branches,
+> per-gym staff roles, central tenant authorization and PostgreSQL Row-Level Security.
 
 ## Requirements
 
@@ -63,9 +63,10 @@ The password inside `DATABASE_URL` must match `POSTGRES_PASSWORD` (Docker) or th
 ### 4. Install and start
 
 ```bash
-npm install        # also runs `prisma generate`
-npm run db:deploy  # apply database migrations
-npm run dev        # http://localhost:4000, restarts on file changes
+npm install                # also runs `prisma generate`
+npm run db:deploy          # apply migrations (as MIGRATION_DATABASE_URL, the owner role)
+npm run db:create-app-user # create the restricted API role named in DATABASE_URL
+npm run dev                # http://localhost:4000, restarts on file changes
 ```
 
 ### 5. Try it
@@ -86,6 +87,51 @@ Expected health response (HTTP 200, or 503 with `"status":"degraded"` when the d
     "timestamp": "2026-11-17T05:30:00.000Z"
   }
 }
+```
+
+## Database roles (Row-Level Security)
+
+The API must **not** connect as the table owner or a superuser: those roles bypass Row-Level
+Security, which silently disables the database half of tenant isolation.
+
+| Variable                 | Role                                         | Used by                                |
+| ------------------------ | -------------------------------------------- | -------------------------------------- |
+| `MIGRATION_DATABASE_URL` | Owner (e.g. the `POSTGRES_USER` from Docker) | `prisma migrate`, `db:create-app-user` |
+| `DATABASE_URL`           | Restricted login role in `gymconnect_app`    | The API; may only read/write rows      |
+
+`npm run db:create-app-user` creates (or re-passwords) the `DATABASE_URL` user and makes it a member
+of `gymconnect_app`, which the migrations create and grant. At startup the API checks its role: if
+it could bypass RLS it **refuses to start in production** and logs an error in development.
+
+**Upgrading an existing Phase 2 setup:** rename your current `DATABASE_URL` to
+`MIGRATION_DATABASE_URL`, add a new `DATABASE_URL` with a new user name and password, then run
+`npm run db:deploy && npm run db:create-app-user`. For tests, do the same with
+`TEST_MIGRATION_DATABASE_URL` / `TEST_DATABASE_URL` (the suite creates the test API role itself).
+
+## Multi-tenancy
+
+- Gym-scoped routes live under `/api/v1/gyms/:gymId/...`. The `:gymId` only **selects** a gym.
+- `requireGymPermission('<permission>')` loads the caller's staff row for that gym on every
+  request. Not staff (or revoked) → `404 GYM_NOT_FOUND`; gym suspended → `403 GYM_SUSPENDED`; role
+  lacks the permission → `403 INSUFFICIENT_ROLE`. It sets `req.tenant` (`getTenant(req)`).
+- Tenant tables (`gym_branches`, `gym_staff`, `gym_staff_branches`, and every future one) have
+  RLS FORCEd on. Query them only inside `withTenant()` / `withUserContext()`
+  (`src/config/tenancy.ts`); their repositories require a `TenantDb`, so forgetting is a compile
+  error. Outside that context they return no rows.
+- Roles are fixed: `OWNER > MANAGER > RECEPTIONIST = TRAINER`. Permissions per role are in
+  `src/modules/roles/roles.permissions.ts` (also served at `GET /api/v1/roles`). Staff can only
+  manage roles ranked below their own (owners can manage anyone); the last owner cannot be removed.
+- Staff can be limited to branches (`branchIds`); `null` means all branches.
+- Platform admins (`/api/v1/admin`) have no implicit access to any gym's data.
+
+```bash
+# Create a gym (requires a verified email); you become its OWNER
+curl -s -X POST localhost:4000/api/v1/gyms -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"name":"Iron Temple","branch":{"name":"Kothrud","addressLine1":"12 Karve Road","city":"Pune","state":"Maharashtra","postalCode":"411038"}}'
+curl -s localhost:4000/api/v1/gyms/mine -H "Authorization: Bearer $TOKEN"
+# Add an existing user as staff, limited to one branch
+curl -s -X POST localhost:4000/api/v1/gyms/$GYM_ID/staff -H "Authorization: Bearer $TOKEN" \
+  -H 'Content-Type: application/json' -d '{"email":"trainer@example.com","role":"TRAINER","branchIds":["'$BRANCH_ID'"]}'
 ```
 
 ## Authentication
@@ -140,6 +186,7 @@ All endpoints, request bodies and error codes are documented in Swagger at `/api
 | `npm run db:deploy`               | `prisma migrate deploy` (apply migrations, CI/prod) |
 | `npm run db:status` / `db:studio` | Migration status / Prisma Studio                    |
 | `npm run admin:create`            | Create or promote a platform administrator          |
+| `npm run db:create-app-user`      | Create the restricted API database role             |
 
 ## Testing
 
@@ -163,16 +210,22 @@ src/
   app.ts                builds the Express app (no listen) - used by server and tests
   server.ts             HTTP entrypoint, graceful shutdown
   config/               env (Zod-validated), logger, database, cors, openapi, swagger
-  middlewares/          requestLogger, notFound, errorHandler, validate, rateLimiter, authenticate
+  config/tenancy.ts     withTenant / withUserContext (RLS context), RLS role check
+  middlewares/          requestLogger, notFound, errorHandler, validate, rateLimiter,
+                        authenticate, requireGymPermission, requirePlatformRole
   modules/              one folder per business module (routes, controller, service,
                         repository*, validation, types)  *only where useful
     health/
     auth/               register, login, refresh, logout, passwords, email verification
     users/              /users/me
+    roles/              role → permission map, GET /roles
+    gyms/               gyms + branches
+    staff/              gym staff and role assignment
+    admin/              platform-admin endpoints
     index.ts            mounts module routers under /api/v1
   integrations/         third-party adapters: mailer (log-only until the notifications phase)
   utils/                AppError classes, zod (OpenAPI-enabled), password, openapi helpers
-scripts/                create-admin.ts
+scripts/                create-admin.ts, create-app-db-user.ts
   types/                shared API response types
   generated/            Prisma client (git-ignored, created by `prisma generate`)
 tests/                  unit/, integration/, setup/ (test DB guard, auth helpers), helpers.ts
@@ -188,7 +241,10 @@ tests/                  unit/, integration/, setup/ (test DB guard, auth helpers
 - Use `.strict()` on request schemas so unknown fields (e.g. a client-sent `gymId`) are rejected.
 - Protected routes use the `authenticate` middleware and read the caller with `getAuth(req)`.
 - Repository functions take an optional `db` argument so services can run them inside
-  `prisma.$transaction`.
+  `prisma.$transaction`. Repositories of tenant tables take a required `TenantDb` instead.
+- Every new tenant table: `gym_id` column, composite FKs to `(gym_id, id)` of its parents, and in
+  its migration `ENABLE` + `FORCE ROW LEVEL SECURITY` with a `tenant_isolation` policy. Add its
+  endpoints to `tests/integration/tenant-isolation.test.ts`.
 
 ## Troubleshooting
 

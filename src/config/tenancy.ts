@@ -1,0 +1,62 @@
+import type { Prisma } from '../generated/prisma/client.js';
+import { prisma } from './database.js';
+
+/**
+ * Tenant isolation, layer 2 of 2 (layer 1 is requireGymPermission + explicit gymId filters).
+ *
+ * Tenant tables have PostgreSQL Row-Level Security FORCEd on. Their policies compare each row's
+ * gym_id with the transaction-local settings `app.gym_id` / `app.user_id`. When those are not set,
+ * no rows are visible and no rows can be written. So tenant tables must be queried inside
+ * withTenant() or withUserContext(), which open a transaction and set the context.
+ *
+ * `set_config(..., true)` is local to the transaction, so the context can never leak to the next
+ * request that reuses the pooled connection (also safe behind PgBouncer in transaction mode).
+ */
+
+declare const tenantScoped: unique symbol;
+
+/**
+ * A transaction client with tenant context applied. Repositories of tenant tables require it, so
+ * forgetting withTenant() is a compile error rather than an empty result.
+ */
+export type TenantDb = Prisma.TransactionClient & { readonly [tenantScoped]: true };
+
+export interface TenantScope {
+  gymId: string;
+  userId: string;
+}
+
+/** Applies tenant context to a transaction that is already open (e.g. right after creating a gym). */
+export async function setTenantContext(
+  tx: Prisma.TransactionClient,
+  scope: { gymId: string | null; userId: string | null },
+): Promise<TenantDb> {
+  await tx.$queryRaw`
+    SELECT set_config('app.gym_id', ${scope.gymId ?? ''}, true),
+           set_config('app.user_id', ${scope.userId ?? ''}, true)`;
+  return tx as TenantDb;
+}
+
+/** Runs `fn` in a transaction scoped to one gym (and the calling user). */
+export function withTenant<T>(scope: TenantScope, fn: (db: TenantDb) => Promise<T>): Promise<T> {
+  return prisma.$transaction(async (tx) => fn(await setTenantContext(tx, scope)));
+}
+
+/**
+ * Runs `fn` with only the user set. Policies then expose nothing but the user's own staff rows,
+ * across all gyms. Used to list "my gyms".
+ */
+export function withUserContext<T>(userId: string, fn: (db: TenantDb) => Promise<T>): Promise<T> {
+  return prisma.$transaction(async (tx) => fn(await setTenantContext(tx, { gymId: null, userId })));
+}
+
+/**
+ * True when the connected role is subject to Row-Level Security. A superuser or BYPASSRLS role
+ * silently ignores every policy, so the server refuses to start with one in production.
+ */
+export async function isRowLevelSecurityEnforced(): Promise<boolean> {
+  const rows = await prisma.$queryRaw<{ rolsuper: boolean; rolbypassrls: boolean }[]>`
+    SELECT rolsuper, rolbypassrls FROM pg_roles WHERE rolname = current_user`;
+  const role = rows[0];
+  return role !== undefined && !role.rolsuper && !role.rolbypassrls;
+}

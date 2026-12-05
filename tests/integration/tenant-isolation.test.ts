@@ -1,0 +1,101 @@
+import request from 'supertest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { createApp } from '../../src/app.js';
+import { disconnectDatabase } from '../../src/config/database.js';
+import { captureEmails, errorOf } from '../setup/auth-helpers.js';
+import { databaseReachable, resetDatabase } from '../setup/db.js';
+import {
+  addStaff,
+  branchInput,
+  createGym,
+  createUser,
+  type TestUser,
+} from '../setup/gym-helpers.js';
+
+const app = createApp();
+
+/**
+ * The core multi-tenancy guarantee: being the OWNER of gym A gives no access whatsoever to gym B,
+ * whatever ids are put in the URL or body. Every gym-scoped endpoint is listed here; add new
+ * ones as later phases create them.
+ */
+describe.skipIf(!databaseReachable)('tenant isolation (real PostgreSQL)', () => {
+  let ownerA: TestUser;
+  let ownerB: TestUser;
+  let gymB: { gymId: string; branchId: string };
+  let gymBStaffId: string;
+
+  beforeAll(async () => {
+    await resetDatabase();
+    captureEmails();
+    ownerA = await createUser(app);
+    ownerB = await createUser(app);
+    await createGym(app, ownerA, 'Gym A');
+    gymB = await createGym(app, ownerB, 'Gym B');
+    const trainer = await createUser(app);
+    gymBStaffId = await addStaff(app, ownerB, gymB.gymId, trainer, 'TRAINER');
+  });
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+  afterAll(async () => {
+    await disconnectDatabase();
+  });
+
+  const endpoints = () => {
+    const g = `/api/v1/gyms/${gymB.gymId}`;
+    return [
+      ['get', g, undefined],
+      ['patch', g, { name: 'Pwned' }],
+      ['get', `${g}/branches`, undefined],
+      ['post', `${g}/branches`, branchInput('Pwned')],
+      ['get', `${g}/branches/${gymB.branchId}`, undefined],
+      ['patch', `${g}/branches/${gymB.branchId}`, { name: 'Pwned' }],
+      ['get', `${g}/staff`, undefined],
+      ['post', `${g}/staff`, { email: 'x@example.com', role: 'OWNER' }],
+      ['patch', `${g}/staff/${gymBStaffId}`, { role: 'OWNER' }],
+      ['delete', `${g}/staff/${gymBStaffId}`, undefined],
+    ] as const;
+  };
+
+  it("answers 404 GYM_NOT_FOUND to another gym's owner on every gym endpoint", async () => {
+    for (const [method, url, body] of endpoints()) {
+      const req = request(app)[method](url).set('Authorization', ownerA.auth);
+      const res = await (body ? req.send(body) : req);
+      expect({ method, url, status: res.status }).toEqual({ method, url, status: 404 });
+      expect(errorOf(res).code).toBe('GYM_NOT_FOUND');
+    }
+  });
+
+  it('answers 401 without a token on every gym endpoint', async () => {
+    for (const [method, url] of endpoints()) {
+      expect((await request(app)[method](url)).status).toBe(401);
+    }
+  });
+
+  it('did not change anything in gym B', async () => {
+    const gym = await request(app)
+      .get(`/api/v1/gyms/${gymB.gymId}`)
+      .set('Authorization', ownerB.auth);
+    expect(gym.body).toMatchObject({ data: { name: 'Gym B' } });
+    const staff = await request(app)
+      .get(`/api/v1/gyms/${gymB.gymId}/staff`)
+      .set('Authorization', ownerB.auth);
+    expect(staff.body).toMatchObject({ meta: { total: 2 } });
+  });
+
+  it('ignores attempts to name another gym in the body', async () => {
+    const res = await request(app)
+      .post(`/api/v1/gyms`)
+      .set('Authorization', ownerA.auth)
+      .send({ name: 'X', gymId: gymB.gymId, branch: { ...branchInput(), gymId: gymB.gymId } });
+    expect(res.status).toBe(400);
+  });
+
+  it("lists only the caller's own gyms", async () => {
+    const mine = await request(app).get('/api/v1/gyms/mine').set('Authorization', ownerA.auth);
+    expect(
+      (mine.body as { data: { gym: { name: string } }[] }).data.map((g) => g.gym.name),
+    ).toEqual(['Gym A']);
+  });
+});
