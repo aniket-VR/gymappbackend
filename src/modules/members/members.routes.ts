@@ -1,6 +1,8 @@
 import { Router } from 'express';
 import { requireGymPermission } from '../../middlewares/requireGymPermission.js';
 import { validate } from '../../middlewares/validate.js';
+import * as ptCreditsController from '../pt/pt-credits.controller.js';
+import { listCreditsQuerySchema, sellPtPackageBodySchema } from '../pt/pt-credits.validation.js';
 import * as subscriptionsController from '../subscriptions/subscriptions.controller.js';
 import {
   listSubscriptionsQuerySchema,
@@ -8,6 +10,7 @@ import {
 } from '../subscriptions/subscriptions.validation.js';
 import * as membersController from './members.controller.js';
 import {
+  assignTrainerBodySchema,
   createMemberBodySchema,
   listMembersQuerySchema,
   memberParamsSchema,
@@ -66,4 +69,24 @@ membersRouter.post(
   requireGymPermission('subscriptions:write'),
   validate({ params: memberParamsSchema, body: sellSubscriptionBodySchema }),
   subscriptionsController.sellSubscription,
+);
+membersRouter.put(
+  '/:memberId/assigned-trainer',
+  requireGymPermission('members:write'),
+  validate({ params: memberParamsSchema, body: assignTrainerBodySchema }),
+  membersController.setAssignedTrainer,
+);
+
+// A member's PT credits: listing and selling PT packages.
+membersRouter.get(
+  '/:memberId/pt-credits',
+  requireGymPermission('members:read'),
+  validate({ params: memberParamsSchema, query: listCreditsQuerySchema }),
+  ptCreditsController.listMemberCredits,
+);
+membersRouter.post(
+  '/:memberId/pt-credits',
+  requireGymPermission('subscriptions:write'),
+  validate({ params: memberParamsSchema, body: sellPtPackageBodySchema }),
+  ptCreditsController.sellPtPackage,
 );

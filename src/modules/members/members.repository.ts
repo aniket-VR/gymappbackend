@@ -12,8 +12,9 @@ import { addDays, dateString, fromCalendarDate } from '../../utils/dates.js';
 export const currentCutoff = (now: Date = new Date()): Date =>
   fromCalendarDate(addDays(dateString(now), -2));
 
-const memberInclude = (cutoff: Date) =>
+export const memberInclude = (cutoff: Date) =>
   ({
+    assignedTrainer: { select: { id: true, user: { select: { fullName: true } } } },
     subscriptions: {
       where: { cancelledAt: null, endDate: { gte: cutoff } },
       orderBy: { startDate: 'asc' },
@@ -48,7 +49,7 @@ export function findMemberByUser(db: TenantDb, gymId: string, userId: string) {
 }
 
 /** Search across name, email, phone (partial, case-insensitive) or exact member number. */
-function searchCondition(search: string): Prisma.MemberWhereInput {
+export function searchCondition(search: string): Prisma.MemberWhereInput {
   const or: Prisma.MemberWhereInput[] = [
     { fullName: { contains: search, mode: 'insensitive' } },
     { email: { contains: search, mode: 'insensitive' } },
@@ -95,6 +96,18 @@ export async function nextMemberNumber(db: TenantDb, gymId: string): Promise<num
   await db.$queryRaw`SELECT id FROM gyms WHERE id = ${gymId}::uuid FOR UPDATE`;
   const { _max } = await db.member.aggregate({ where: { gymId }, _max: { memberNumber: true } });
   return (_max.memberNumber ?? 0) + 1;
+}
+
+/** Unassigns a trainer from all their members (staff access revoked, trainer profile removed). */
+export async function clearAssignedTrainer(
+  db: TenantDb,
+  gymId: string,
+  staffId: string,
+): Promise<void> {
+  await db.member.updateMany({
+    where: { gymId, assignedTrainerStaffId: staffId },
+    data: { assignedTrainerStaffId: null },
+  });
 }
 
 export function createMember(db: TenantDb, data: Prisma.MemberUncheckedCreateInput) {

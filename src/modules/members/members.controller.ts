@@ -1,7 +1,12 @@
 import type { Request, RequestHandler } from 'express';
 import { getTenant } from '../../middlewares/requireGymPermission.js';
 import * as membersService from './members.service.js';
-import type { CreateMemberBody, ListMembersQuery, UpdateMemberBody } from './members.validation.js';
+import type {
+  AssignTrainerBody,
+  CreateMemberBody,
+  ListMembersQuery,
+  UpdateMemberBody,
+} from './members.validation.js';
 
 // `memberId` has been validated as a UUID by the route's params schema.
 const memberIdOf = (req: Request) => req.params['memberId'] as string;
@@ -35,4 +40,13 @@ export const linkAccount: RequestHandler = async (req, res) => {
 
 export const unlinkAccount: RequestHandler = async (req, res) => {
   res.json({ data: await membersService.unlinkAccount(getTenant(req), memberIdOf(req)) });
+};
+
+export const setAssignedTrainer: RequestHandler = async (req, res) => {
+  const data = await membersService.setAssignedTrainer(
+    getTenant(req),
+    memberIdOf(req),
+    req.body as AssignTrainerBody,
+  );
+  res.json({ data });
 };

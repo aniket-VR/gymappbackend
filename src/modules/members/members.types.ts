@@ -41,6 +41,10 @@ export const memberSchema = z
     joinedOn: z.iso.date(),
     status: memberStatusSchema,
     archivedAt: z.iso.datetime().nullable(),
+    assignedTrainer: z
+      .object({ staffId: z.uuid(), fullName: z.string() })
+      .nullable()
+      .openapi({ description: 'General trainer (independent of PT).' }),
     appLinked: z.boolean().openapi({ description: 'Linked to a GymConnect app account.' }),
     linkedAt: z.iso.datetime().nullable(),
     membership: membershipSummarySchema,
@@ -104,6 +108,9 @@ export function toMemberData(member: MemberWithCurrent): MemberData {
     joinedOn: dateString(member.joinedOn),
     status: member.status,
     archivedAt: member.archivedAt?.toISOString() ?? null,
+    assignedTrainer: member.assignedTrainer
+      ? { staffId: member.assignedTrainer.id, fullName: member.assignedTrainer.user.fullName }
+      : null,
     appLinked: member.userId !== null,
     linkedAt: member.linkedAt?.toISOString() ?? null,
     membership: toMembershipSummary(member),

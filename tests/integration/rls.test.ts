@@ -123,6 +123,125 @@ describe.skipIf(!databaseReachable)('Row-Level Security (real PostgreSQL)', () =
     expect(fromB).toEqual({ members: 0, subscriptions: 0, freezes: 0, updated: 0 });
   });
 
+  /** A PT package, a PACKAGE credit with one session, for the seeded member of gym A. */
+  async function seedPtInGymA(memberId: string) {
+    return withTenant({ gymId: gymA.gymId, userId: ownerA.id }, async (db) => {
+      const staff = await db.gymStaff.findFirstOrThrow({ where: { gymId: gymA.gymId } });
+      const pkg = await db.ptPackage.create({
+        data: {
+          gymId: gymA.gymId,
+          name: '10 PT',
+          sessionCount: 10,
+          validityDays: 30,
+          pricePaise: 500,
+        },
+      });
+      const credit = await db.ptCredit.create({
+        data: {
+          gymId: gymA.gymId,
+          memberId,
+          trainerStaffId: staff.id,
+          branchId: gymA.branchId,
+          source: 'PACKAGE',
+          packageId: pkg.id,
+          name: '10 PT',
+          sessionsTotal: 10,
+          sessionsUsed: 1,
+          startDate: new Date('2026-01-01'),
+          endDate: new Date('2026-01-30'),
+          pricePaise: 500,
+          totalPaise: 500,
+        },
+      });
+      await db.ptSession.create({
+        data: {
+          gymId: gymA.gymId,
+          creditId: credit.id,
+          memberId,
+          trainerStaffId: staff.id,
+          sessionDate: new Date('2026-01-02'),
+        },
+      });
+      return { staff, pkg, credit };
+    });
+  }
+
+  it('isolates Phase 6b (personal training) tables between gyms', async () => {
+    const { member } = await seedMemberInGymA(null);
+    const { credit } = await seedPtInGymA(member.id);
+    expect(await prisma.ptPackage.count()).toBe(0); // default deny
+    expect(await prisma.ptCredit.count()).toBe(0);
+    expect(await prisma.ptSession.count()).toBe(0);
+    const fromB = await withTenant({ gymId: gymB.gymId, userId: ownerA.id }, async (db) => ({
+      packages: await db.ptPackage.count(),
+      credits: await db.ptCredit.count(),
+      sessions: await db.ptSession.count(),
+      updated: (
+        await db.ptCredit.updateMany({ where: { id: credit.id }, data: { sessionsUsed: 0 } })
+      ).count,
+    }));
+    expect(fromB).toEqual({ packages: 0, credits: 0, sessions: 0, updated: 0 });
+  });
+
+  it('the member app reads its own PT credits and sessions, read-only', async () => {
+    const person = await createUser(app);
+    const { member } = await seedMemberInGymA(person.id);
+    const { credit } = await seedPtInGymA(member.id);
+    const own = await withUserContext(person.id, async (db) => ({
+      credits: await db.ptCredit.count(),
+      sessions: await db.ptSession.count(),
+      packages: await db.ptPackage.count(),
+      updated: (
+        await db.ptCredit.updateMany({ where: { id: credit.id }, data: { sessionsUsed: 0 } })
+      ).count,
+      deleted: (await db.ptSession.deleteMany({})).count,
+    }));
+    expect(own).toEqual({ credits: 1, sessions: 1, packages: 0, updated: 0, deleted: 0 });
+    const stranger = await createUser(app);
+    expect(await withUserContext(stranger.id, (db) => db.ptCredit.count())).toBe(0);
+    expect(await withUserContext(stranger.id, (db) => db.ptSession.count())).toBe(0);
+  });
+
+  it('the database refuses an overdrawn or inconsistent PT credit', async () => {
+    const { member } = await seedMemberInGymA(null);
+    const { credit } = await seedPtInGymA(member.id);
+    const update = (data: Prisma.PtCreditUncheckedUpdateInput) =>
+      withTenant({ gymId: gymA.gymId, userId: ownerA.id }, (db) =>
+        db.ptCredit.update({ where: { id: credit.id }, data }),
+      );
+    await expect(update({ sessionsUsed: 11 })).rejects.toThrow(); // more than bought
+    await expect(update({ totalPaise: 1 })).rejects.toThrow(); // money does not add up
+    await expect(update({ cancelledAt: new Date() })).rejects.toThrow(); // no reason
+    await expect(update({ packageId: null })).rejects.toThrow(); // PACKAGE without a package
+    // A session must belong to the same member as its credit.
+    const other = await withTenant({ gymId: gymA.gymId, userId: ownerA.id }, (db) =>
+      db.member.create({
+        data: {
+          gymId: gymA.gymId,
+          memberNumber: 2,
+          homeBranchId: gymA.branchId,
+          fullName: 'Other',
+          phone: '+919876543211',
+          joinedOn: new Date('2026-01-01'),
+        },
+      }),
+    );
+    await expect(
+      withTenant({ gymId: gymA.gymId, userId: ownerA.id }, (db) =>
+        db.ptSession.create({
+          data: {
+            gymId: gymA.gymId,
+            creditId: credit.id,
+            memberId: other.id,
+            trainerStaffId: credit.trainerStaffId,
+            sessionDate: new Date('2026-01-03'),
+          },
+        }),
+      ),
+    ).rejects.toThrow();
+    await expect(update({ sessionsUsed: 10 })).resolves.toBeTruthy();
+  });
+
   it("the member app (user context) reads only the user's own membership, read-only", async () => {
     const person = await createUser(app);
     const { member } = await seedMemberInGymA(person.id);

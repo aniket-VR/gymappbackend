@@ -15,6 +15,7 @@ import {
   assertCanManageRole,
   staffNotFound,
 } from '../staff/staff.guards.js';
+import { clearAssignedTrainer } from '../members/members.repository.js';
 import { findStaffById } from '../staff/staff.repository.js';
 import * as trainersRepository from './trainers.repository.js';
 import { type TrainerData, toTrainerData } from './trainers.types.js';
@@ -199,5 +200,6 @@ export async function deleteTrainerProfile(tenant: TenantContext, staffId: strin
       throw profileNotFound();
     }
     await trainersRepository.deleteTrainerProfile(db, tenant.gymId, staffId);
+    await clearAssignedTrainer(db, tenant.gymId, staffId);
   });
 }

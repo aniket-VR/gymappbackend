@@ -35,5 +35,6 @@ export async function resetDatabase(): Promise<void> {
                    gyms, gym_branches, gym_staff, gym_staff_branches,
                    staff_profiles, trainer_profiles, trainer_branches,
                    membership_plans, membership_plan_branches,
-                   members, member_subscriptions, subscription_freezes CASCADE`;
+                   members, member_subscriptions, subscription_freezes,
+                   pt_packages, pt_credits, pt_sessions CASCADE`;
 }

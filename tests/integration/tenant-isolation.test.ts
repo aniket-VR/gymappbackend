@@ -27,13 +27,17 @@ describe.skipIf(!databaseReachable)('tenant isolation (real PostgreSQL)', () => 
   let gymBPlanId: string;
   let gymBMemberId: string;
   let gymBSubscriptionId: string;
+  let gymA: { gymId: string; branchId: string };
+  let gymBPackageId: string;
+  let gymBCreditId: string;
+  let gymBSessionId: string;
 
   beforeAll(async () => {
     await resetDatabase();
     captureEmails();
     ownerA = await createUser(app);
     ownerB = await createUser(app);
-    await createGym(app, ownerA, 'Gym A');
+    gymA = await createGym(app, ownerA, 'Gym A');
     gymB = await createGym(app, ownerB, 'Gym B');
     const trainer = await createUser(app);
     gymBStaffId = await addStaff(app, ownerB, gymB.gymId, trainer, 'TRAINER');
@@ -52,6 +56,25 @@ describe.skipIf(!databaseReachable)('tenant isolation (real PostgreSQL)', () => 
       .set('Authorization', ownerB.auth)
       .send({ planId: gymBPlanId });
     gymBSubscriptionId = (sub.body as { data: { id: string } }).data.id;
+    await request(app)
+      .post(`/api/v1/gyms/${gymB.gymId}/staff/${gymBStaffId}/trainer-profile`)
+      .set('Authorization', ownerB.auth)
+      .send({});
+    const pkg = await request(app)
+      .post(`/api/v1/gyms/${gymB.gymId}/pt-packages`)
+      .set('Authorization', ownerB.auth)
+      .send({ name: 'PT 10', sessionCount: 10, validityDays: 30, pricePaise: 100000 });
+    gymBPackageId = (pkg.body as { data: { id: string } }).data.id;
+    const credit = await request(app)
+      .post(`/api/v1/gyms/${gymB.gymId}/members/${gymBMemberId}/pt-credits`)
+      .set('Authorization', ownerB.auth)
+      .send({ packageId: gymBPackageId, trainerStaffId: gymBStaffId });
+    gymBCreditId = (credit.body as { data: { id: string } }).data.id;
+    const logged = await request(app)
+      .post(`/api/v1/gyms/${gymB.gymId}/pt-credits/${gymBCreditId}/sessions`)
+      .set('Authorization', ownerB.auth)
+      .send({});
+    gymBSessionId = (logged.body as { data: { sessions: { id: string }[] } }).data.sessions[0]!.id;
   });
   afterEach(() => {
     vi.restoreAllMocks();
@@ -108,6 +131,37 @@ describe.skipIf(!databaseReachable)('tenant isolation (real PostgreSQL)', () => 
         `${g}/subscriptions/${gymBSubscriptionId}/freezes/${gymBSubscriptionId}`,
         undefined,
       ],
+      ['get', `${g}/pt-packages`, undefined],
+      [
+        'post',
+        `${g}/pt-packages`,
+        { name: 'Pwned', sessionCount: 1, validityDays: 1, pricePaise: 0 },
+      ],
+      ['get', `${g}/pt-packages/${gymBPackageId}`, undefined],
+      ['patch', `${g}/pt-packages/${gymBPackageId}`, { pricePaise: 0 }],
+      ['get', `${g}/members/${gymBMemberId}/pt-credits`, undefined],
+      [
+        'post',
+        `${g}/members/${gymBMemberId}/pt-credits`,
+        { packageId: gymBPackageId, trainerStaffId: gymBStaffId },
+      ],
+      ['put', `${g}/members/${gymBMemberId}/assigned-trainer`, { trainerStaffId: gymBStaffId }],
+      [
+        'post',
+        `${g}/subscriptions/${gymBSubscriptionId}/pt-credit`,
+        { trainerStaffId: gymBStaffId },
+      ],
+      ['get', `${g}/pt-credits/${gymBCreditId}`, undefined],
+      ['patch', `${g}/pt-credits/${gymBCreditId}`, { trainerStaffId: gymBStaffId }],
+      ['post', `${g}/pt-credits/${gymBCreditId}/cancel`, { reason: 'Pwned' }],
+      ['post', `${g}/pt-credits/${gymBCreditId}/sessions`, {}],
+      [
+        'post',
+        `${g}/pt-credits/${gymBCreditId}/sessions/${gymBSessionId}/void`,
+        { reason: 'Pwned' },
+      ],
+      ['get', `${g}/my-clients`, undefined],
+      ['get', `${g}/my-clients/${gymBMemberId}`, undefined],
     ] as const;
   };
 
@@ -117,6 +171,26 @@ describe.skipIf(!databaseReachable)('tenant isolation (real PostgreSQL)', () => 
       const res = await (body ? req.send(body) : req);
       expect({ method, url, status: res.status }).toEqual({ method, url, status: 404 });
       expect(errorOf(res).code).toBe('GYM_NOT_FOUND');
+    }
+  });
+
+  it("does not find gym B's PT records through gym A's own URLs", async () => {
+    const a = `/api/v1/gyms/${gymA.gymId}`;
+    const probes = [
+      ['get', `${a}/pt-packages/${gymBPackageId}`, undefined, 'PT_PACKAGE_NOT_FOUND'],
+      ['get', `${a}/pt-credits/${gymBCreditId}`, undefined, 'PT_CREDIT_NOT_FOUND'],
+      ['post', `${a}/pt-credits/${gymBCreditId}/sessions`, {}, 'PT_CREDIT_NOT_FOUND'],
+      ['post', `${a}/pt-credits/${gymBCreditId}/cancel`, { reason: 'x' }, 'PT_CREDIT_NOT_FOUND'],
+      ['get', `${a}/members/${gymBMemberId}/pt-credits`, undefined, 'MEMBER_NOT_FOUND'],
+    ] as const;
+    for (const [method, url, body, code] of probes) {
+      const req = request(app)[method](url).set('Authorization', ownerA.auth);
+      const res = await (body ? req.send(body) : req);
+      expect({ url, status: res.status, code: errorOf(res).code }).toEqual({
+        url,
+        status: 404,
+        code,
+      });
     }
   });
 
@@ -146,7 +220,16 @@ describe.skipIf(!databaseReachable)('tenant isolation (real PostgreSQL)', () => 
     const members = await request(app)
       .get(`/api/v1/gyms/${gymB.gymId}/members`)
       .set('Authorization', ownerB.auth);
-    expect(members.body).toMatchObject({ meta: { total: 1 }, data: [{ fullName: 'B Member' }] });
+    expect(members.body).toMatchObject({
+      meta: { total: 1 },
+      data: [{ fullName: 'B Member', assignedTrainer: null }],
+    });
+    const credit = await request(app)
+      .get(`/api/v1/gyms/${gymB.gymId}/pt-credits/${gymBCreditId}`)
+      .set('Authorization', ownerB.auth);
+    expect(credit.body).toMatchObject({
+      data: { status: 'ACTIVE', sessionsUsed: 1, sessions: [{ voided: false }] },
+    });
   });
 
   it('ignores attempts to name another gym in the body', async () => {

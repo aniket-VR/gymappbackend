@@ -3,10 +3,11 @@
 Backend API for **GymConnect**, a multi-tenant gym management platform (modular monolith).
 Node.js · TypeScript (strict) · Express 5 · PostgreSQL · Prisma 7 · Zod · Pino · Swagger · Vitest.
 
-> **Status: Phase 6a (members and subscriptions).** Authentication (Phase 2); gyms, branches,
+> **Status: Phase 6b (personal training).** Authentication (Phase 2); gyms, branches,
 > per-gym staff roles, central tenant authorization and PostgreSQL Row-Level Security (Phase 3);
 > staff HR profiles and a trainer directory (Phase 4); membership plans with GST (Phase 5);
-> members, subscriptions, freezes and the member app's "my memberships" (Phase 6a).
+> members, subscriptions, freezes and the member app's "my memberships" (Phase 6a); PT packages,
+> PT credits and session logging, assigned trainers and the trainer's "my clients" (Phase 6b).
 
 ## Requirements
 
@@ -118,7 +119,8 @@ it could bypass RLS it **refuses to start in production** and logs an error in d
   lacks the permission → `403 INSUFFICIENT_ROLE`. It sets `req.tenant` (`getTenant(req)`).
 - Tenant tables (`gym_branches`, `gym_staff`, `gym_staff_branches`, `staff_profiles`,
   `trainer_profiles`, `trainer_branches`, `membership_plans`, `membership_plan_branches`,
-  `members`, `member_subscriptions`, `subscription_freezes`, and every future one) have
+  `members`, `member_subscriptions`, `subscription_freezes`, `pt_packages`, `pt_credits`,
+  `pt_sessions`, and every future one) have
   RLS FORCEd on. Query them only inside `withTenant()` / `withUserContext()`
   (`src/config/tenancy.ts`); their repositories require a `TenantDb`, so forgetting is a compile
   error. Outside that context they return no rows.
@@ -145,7 +147,7 @@ it could bypass RLS it **refuses to start in production** and logs an error in d
   - Trainer branches must lie within the staff member's branch access; narrowing that access
     drops trainer branches outside it automatically.
   - `isPublic` is stored now and used by gym discovery (Phase 13); nothing is public yet.
-- Personal-training packages and assigning members to trainers come with members (Phase 6).
+- Personal-training packages and assigned trainers: see [Personal training](#personal-training).
 
 ## Membership plans
 
@@ -163,7 +165,7 @@ it could bypass RLS it **refuses to start in production** and logs an error in d
 - Plans are never deleted: `PATCH {"status":"ARCHIVED"}` stops selling one, `"ACTIVE"` restores
   it. Names are unique per gym ignoring case (archived included). At most 100 active plans.
 - Edits affect future sales only: subscriptions (Phase 6) copy the plan's terms when sold.
-  Session limits are enforced at check-in (Phase 7); freezing and PT usage arrive in Phase 6.
+  Session limits are enforced at check-in (Phase 7).
 
 ```bash
 curl -s -X POST localhost:4000/api/v1/gyms/$GYM_ID/plans -H "Authorization: Bearer $TOKEN" \
@@ -199,8 +201,8 @@ curl -s -X POST localhost:4000/api/v1/gyms/$GYM_ID/staff -H "Authorization: Bear
 - **Members** (`/gyms/:gymId/members`) are the gym's own records: name, E.164 phone, optional
   email, home branch, and a per-gym member number. No app account is needed. Members are archived
   (`PATCH {"status":"ARCHIVED"}`), never deleted, and not while a subscription is running.
-  `members:read` / `members:write`: OWNER, MANAGER, RECEPTIONIST (trainers get their own clients in
-  Phase 6b). Branch-restricted staff see members whose home branch is one of theirs.
+  `members:read` / `members:write`: OWNER, MANAGER, RECEPTIONIST (trainers use
+  `/my-clients`). Branch-restricted staff see members whose home branch is one of theirs.
 - **App accounts:** `POST /members/:memberId/account-link` links the _verified_ GymConnect account
   that uses the member's email. The member app then lists it at `GET /api/v1/users/me/memberships`
   (no staff notes, discount reasons or staff ids), and the member can unlink with
@@ -229,6 +231,47 @@ SUB_ID=$(curl -s -X POST localhost:4000/api/v1/gyms/$GYM_ID/members/$MEMBER_ID/s
 curl -s -X POST localhost:4000/api/v1/gyms/$GYM_ID/subscriptions/$SUB_ID/freezes -H "Authorization: Bearer $TOKEN" \
   -H 'Content-Type: application/json' -d '{"days":7,"reason":"Travelling"}'
 curl -s "localhost:4000/api/v1/gyms/$GYM_ID/members?search=asha" -H "Authorization: Bearer $TOKEN"
+```
+
+## Personal training
+
+- **PT packages** (`/gyms/:gymId/pt-packages`) are a gym-wide catalog separate from membership
+  plans: session count, validity days, price incl. GST. Same permissions and rules as plans
+  (`plans:read` / `plans:manage`; archived, never deleted; at most 100 active; unique names).
+  Branch-restricted managers cannot manage them.
+- **PT credits** are what a member holds: `POST /members/:memberId/pt-credits` sells a package
+  (`subscriptions:write`; same discount rules as subscriptions), valid from `startDate` for the
+  package's validity. A plan's included PT sessions become a credit with
+  `POST /subscriptions/:id/pt-credit`; that credit follows the subscription's dates, freezes and
+  cancellation. Each credit has one trainer (active staff with a trainer profile, working at the
+  branch); `PATCH /pt-credits/:id` changes it, and past sessions keep who delivered them.
+  `POST /pt-credits/:id/cancel` needs `subscriptions:cancel`.
+- **Sessions** are logged after they happen (no booking): `POST /pt-credits/:id/sessions` by the
+  credit's own trainer, or by OWNER/MANAGER (`pt:manage`); anyone else gets `404`. Dates must be
+  within the last 7 days, inside the validity and not on a frozen day. The counter is decremented
+  atomically, so concurrent logging can never overdraw a credit (`409 NO_SESSIONS_LEFT`); the
+  database also refuses `sessions_used > sessions_total`. Managers void mistakes
+  (`.../sessions/:sessionId/void`), which gives the session back.
+- **Assigned trainer** (`PUT /members/:memberId/assigned-trainer`, `members:write`): one per member,
+  independent of PT; `null` unassigns. It is cleared when the trainer leaves the gym or loses their
+  trainer profile. A member with unused PT cannot be archived (`409 MEMBER_HAS_ACTIVE_PT`).
+- **Trainers** see `GET /gyms/:gymId/my-clients` (and `/my-clients/:memberId`): members assigned to
+  them or with open PT credits with them, limited to name, member number, phone, gender, age,
+  membership status and their own PT credits (no prices). No email, address, date of birth,
+  emergency contact, notes or payments.
+- The member app's `GET /users/me/memberships` includes each membership's PT credits: trainer name,
+  sessions left, validity and session dates (no prices or trainer notes).
+
+```bash
+PKG_ID=$(curl -s -X POST localhost:4000/api/v1/gyms/$GYM_ID/pt-packages -H "Authorization: Bearer $TOKEN" \
+  -H 'Content-Type: application/json' \
+  -d '{"name":"10 PT sessions","sessionCount":10,"validityDays":45,"pricePaise":1000000,"gstRateBps":1800}' | jq -r .data.id)
+CREDIT_ID=$(curl -s -X POST localhost:4000/api/v1/gyms/$GYM_ID/members/$MEMBER_ID/pt-credits -H "Authorization: Bearer $TOKEN" \
+  -H 'Content-Type: application/json' -d '{"packageId":"'$PKG_ID'","trainerStaffId":"'$TRAINER_STAFF_ID'"}' | jq -r .data.id)
+# As the trainer:
+curl -s -X POST localhost:4000/api/v1/gyms/$GYM_ID/pt-credits/$CREDIT_ID/sessions -H "Authorization: Bearer $TRAINER_TOKEN" \
+  -H 'Content-Type: application/json' -d '{"notes":"Upper body"}'
+curl -s localhost:4000/api/v1/gyms/$GYM_ID/my-clients -H "Authorization: Bearer $TRAINER_TOKEN"
 ```
 
 ## Authentication
@@ -322,6 +365,7 @@ src/
     plans/              membership plans (pricing, GST, freeze/session/PT allowances)
     members/            gym members, app-account links, the member app's "my memberships"
     subscriptions/      selling/renewing, freezes, cancellation; date rules in *.rules.ts
+    pt/                 PT packages, PT credits and sessions, the trainer's "my clients"
     admin/              platform-admin endpoints
     index.ts            mounts module routers under /api/v1
   integrations/         third-party adapters: mailer (log-only until the notifications phase)

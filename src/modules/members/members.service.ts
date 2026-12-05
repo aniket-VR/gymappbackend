@@ -10,11 +10,19 @@ import {
 } from '../../utils/errors.js';
 import { type PaginationMeta, toSkipTake } from '../../utils/pagination.js';
 import { findBranch } from '../gyms/branches.repository.js';
+import { loadTrainerFor } from '../pt/pt.guards.js';
+import { listCredits, openCreditsWhere } from '../pt/pt-credits.repository.js';
+import { toPtCreditCoreData } from '../pt/pt-credits.types.js';
 import { findUserByEmail } from '../users/users.repository.js';
 import * as membersRepository from './members.repository.js';
 import type { MemberWithCurrent } from './members.repository.js';
 import { currentMembership, type MemberData, toMemberData } from './members.types.js';
-import type { CreateMemberBody, ListMembersQuery, UpdateMemberBody } from './members.validation.js';
+import type {
+  AssignTrainerBody,
+  CreateMemberBody,
+  ListMembersQuery,
+  UpdateMemberBody,
+} from './members.validation.js';
 
 export const memberNotFound = () => new NotFoundError('Member not found', 'MEMBER_NOT_FOUND');
 
@@ -57,6 +65,19 @@ function assertNotFuture(field: string, value: string | undefined, today: string
       { location: 'body', path: field, message: 'must not be in the future' },
     ]);
   }
+}
+
+/** Whether the member has PT sessions they can still use (now or later). */
+async function hasOpenPtCredits(db: TenantDb, gymId: string, memberId: string): Promise<boolean> {
+  const { items } = await listCredits(
+    db,
+    { ...openCreditsWhere(db, gymId), memberId },
+    { skip: 0, take: 100 },
+  );
+  return items.some((credit) => {
+    const status = toPtCreditCoreData(credit).status;
+    return status === 'ACTIVE' || status === 'UPCOMING';
+  });
 }
 
 async function reload(db: TenantDb, gymId: string, memberId: string): Promise<MemberData> {
@@ -144,6 +165,12 @@ export async function updateMember(
           'MEMBER_HAS_ACTIVE_SUBSCRIPTION',
         );
       }
+      if (await hasOpenPtCredits(db, tenant.gymId, memberId)) {
+        throw new ConflictError(
+          'This member has unused PT sessions. Cancel them before archiving.',
+          'MEMBER_HAS_ACTIVE_PT',
+        );
+      }
       statusChange = { status: 'ARCHIVED', archivedAt: new Date() };
     } else if (status === 'ACTIVE' && member.status !== 'ACTIVE') {
       statusChange = { status: 'ACTIVE', archivedAt: null };
@@ -211,6 +238,27 @@ export async function unlinkAccount(tenant: TenantContext, memberId: string): Pr
     await membersRepository.updateMember(db, tenant.gymId, memberId, {
       userId: null,
       linkedAt: null,
+    });
+    return reload(db, tenant.gymId, memberId);
+  });
+}
+
+/**
+ * Sets (or with null, clears) the member's general trainer. The trainer must be able to train at
+ * the member's home branch.
+ */
+export async function setAssignedTrainer(
+  tenant: TenantContext,
+  memberId: string,
+  input: AssignTrainerBody,
+): Promise<MemberData> {
+  return withTenant(tenant, async (db) => {
+    const member = await loadVisibleMember(db, tenant, memberId);
+    if (input.trainerStaffId !== null) {
+      await loadTrainerFor(db, tenant.gymId, input.trainerStaffId, member.homeBranchId);
+    }
+    await membersRepository.updateMember(db, tenant.gymId, memberId, {
+      assignedTrainerStaffId: input.trainerStaffId,
     });
     return reload(db, tenant.gymId, memberId);
   });

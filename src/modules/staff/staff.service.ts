@@ -2,6 +2,7 @@ import { withTenant, type TenantDb } from '../../config/tenancy.js';
 import type { TenantContext } from '../../middlewares/requireGymPermission.js';
 import { BadRequestError, ConflictError, NotFoundError } from '../../utils/errors.js';
 import { type PaginationMeta, toSkipTake } from '../../utils/pagination.js';
+import { clearAssignedTrainer } from '../members/members.repository.js';
 import { trimTrainerBranchesTo } from '../trainers/trainers.repository.js';
 import { findUserByEmail } from '../users/users.repository.js';
 import {
@@ -141,5 +142,7 @@ export async function revokeStaff(tenant: TenantContext, staffId: string): Promi
       status: 'REVOKED',
       revokedAt: new Date(),
     });
+    // Their members need another trainer. PT credits keep them until a manager reassigns.
+    await clearAssignedTrainer(db, tenant.gymId, staffId);
   });
 }

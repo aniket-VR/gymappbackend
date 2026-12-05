@@ -99,6 +99,10 @@ model User {
   subscriptionsSold      MemberSubscription[] @relation("SubscriptionSoldBy")
   subscriptionsCancelled MemberSubscription[] @relation("SubscriptionCancelledBy")
   freezesCreated         SubscriptionFreeze[] @relation("FreezeCreatedBy")
+  ptCreditsSold          PtCredit[]           @relation("PtCreditSoldBy")
+  ptCreditsCancelled     PtCredit[]           @relation("PtCreditCancelledBy")
+  ptSessionsLogged       PtSession[]          @relation("PtSessionLoggedBy")
+  ptSessionsVoided       PtSession[]          @relation("PtSessionVoidedBy")
 
   @@map("users")
 }
@@ -194,6 +198,7 @@ model Gym {
   staff           GymStaff[]
   membershipPlans MembershipPlan[]
   members         Member[]
+  ptPackages      PtPackage[]
 
   @@index([status])
   @@index([createdById])
@@ -225,6 +230,7 @@ model GymBranch {
   planBranches    MembershipPlanBranch[]
   homeMembers     Member[]
   subscriptions   MemberSubscription[]
+  ptCredits       PtCredit[]
 
   /// Target of composite foreign keys, so child rows cannot point at another gym's branch.
   @@unique([gymId, id])
@@ -245,12 +251,15 @@ model GymStaff {
   createdAt DateTime       @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt DateTime       @updatedAt @map("updated_at") @db.Timestamptz(3)
 
-  gym            Gym              @relation(fields: [gymId], references: [id], onDelete: Restrict)
-  user           User             @relation("StaffUser", fields: [userId], references: [id], onDelete: Cascade)
-  addedBy        User?            @relation("StaffAddedBy", fields: [addedById], references: [id], onDelete: SetNull)
-  branchAccess   GymStaffBranch[]
-  staffProfile   StaffProfile?
-  trainerProfile TrainerProfile?
+  gym             Gym              @relation(fields: [gymId], references: [id], onDelete: Restrict)
+  user            User             @relation("StaffUser", fields: [userId], references: [id], onDelete: Cascade)
+  addedBy         User?            @relation("StaffAddedBy", fields: [addedById], references: [id], onDelete: SetNull)
+  branchAccess    GymStaffBranch[]
+  staffProfile    StaffProfile?
+  trainerProfile  TrainerProfile?
+  assignedMembers Member[]         @relation("AssignedTrainer")
+  ptCredits       PtCredit[]
+  ptSessions      PtSession[]
 
   @@unique([gymId, id])
   @@unique([gymId, userId])
@@ -468,37 +477,43 @@ enum MemberStatus {
 /// GymConnect account (verified email match) so the member app can show it.
 /// RLS: visible when app.gym_id matches; with only app.user_id set (member app), the user's own.
 model Member {
-  id                    String        @id @default(uuid(7)) @db.Uuid
-  gymId                 String        @map("gym_id") @db.Uuid
+  id                     String        @id @default(uuid(7)) @db.Uuid
+  gymId                  String        @map("gym_id") @db.Uuid
   /// Sequential per gym (#1, #2, ...), shown on cards and receipts.
-  memberNumber          Int           @map("member_number")
-  homeBranchId          String        @map("home_branch_id") @db.Uuid
-  fullName              String        @map("full_name") @db.VarChar(100)
+  memberNumber           Int           @map("member_number")
+  homeBranchId           String        @map("home_branch_id") @db.Uuid
+  /// General trainer (workout plans, floor guidance), independent of PT. Cleared when the
+  /// trainer's staff access or trainer profile is removed.
+  assignedTrainerStaffId String?       @map("assigned_trainer_staff_id") @db.Uuid
+  fullName               String        @map("full_name") @db.VarChar(100)
   /// E.164. Not unique: family members often share one number.
-  phone                 String        @db.VarChar(16)
+  phone                  String        @db.VarChar(16)
   /// Lowercase. Used to link an app account.
-  email                 String?       @db.VarChar(254)
-  gender                MemberGender?
-  dateOfBirth           DateTime?     @map("date_of_birth") @db.Date
-  address               String?       @db.VarChar(300)
-  emergencyContactName  String?       @map("emergency_contact_name") @db.VarChar(100)
-  emergencyContactPhone String?       @map("emergency_contact_phone") @db.VarChar(16)
+  email                  String?       @db.VarChar(254)
+  gender                 MemberGender?
+  dateOfBirth            DateTime?     @map("date_of_birth") @db.Date
+  address                String?       @db.VarChar(300)
+  emergencyContactName   String?       @map("emergency_contact_name") @db.VarChar(100)
+  emergencyContactPhone  String?       @map("emergency_contact_phone") @db.VarChar(16)
   /// Staff-only notes. Never shown in the member app.
-  notes                 String?       @db.VarChar(2000)
-  joinedOn              DateTime      @map("joined_on") @db.Date
-  status                MemberStatus  @default(ACTIVE)
-  archivedAt            DateTime?     @map("archived_at") @db.Timestamptz(3)
-  userId                String?       @map("user_id") @db.Uuid
-  linkedAt              DateTime?     @map("linked_at") @db.Timestamptz(3)
-  createdById           String?       @map("created_by_id") @db.Uuid
-  createdAt             DateTime      @default(now()) @map("created_at") @db.Timestamptz(3)
-  updatedAt             DateTime      @updatedAt @map("updated_at") @db.Timestamptz(3)
+  notes                  String?       @db.VarChar(2000)
+  joinedOn               DateTime      @map("joined_on") @db.Date
+  status                 MemberStatus  @default(ACTIVE)
+  archivedAt             DateTime?     @map("archived_at") @db.Timestamptz(3)
+  userId                 String?       @map("user_id") @db.Uuid
+  linkedAt               DateTime?     @map("linked_at") @db.Timestamptz(3)
+  createdById            String?       @map("created_by_id") @db.Uuid
+  createdAt              DateTime      @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt              DateTime      @updatedAt @map("updated_at") @db.Timestamptz(3)
 
-  gym           Gym                  @relation(fields: [gymId], references: [id], onDelete: Restrict)
-  homeBranch    GymBranch            @relation(fields: [gymId, homeBranchId], references: [gymId, id], onDelete: Restrict)
-  user          User?                @relation("MemberUser", fields: [userId], references: [id], onDelete: SetNull)
-  createdBy     User?                @relation("MemberCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
-  subscriptions MemberSubscription[]
+  gym             Gym                  @relation(fields: [gymId], references: [id], onDelete: Restrict)
+  homeBranch      GymBranch            @relation(fields: [gymId, homeBranchId], references: [gymId, id], onDelete: Restrict)
+  /// Composite FK: only checked when assignedTrainerStaffId is set; never another gym's staff.
+  assignedTrainer GymStaff?            @relation("AssignedTrainer", fields: [gymId, assignedTrainerStaffId], references: [gymId, id], onDelete: Restrict)
+  ptCredits       PtCredit[]
+  user            User?                @relation("MemberUser", fields: [userId], references: [id], onDelete: SetNull)
+  createdBy       User?                @relation("MemberCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
+  subscriptions   MemberSubscription[]
 
   @@unique([gymId, id])
   @@unique([gymId, memberNumber])
@@ -508,6 +523,7 @@ model Member {
   @@index([gymId, phone])
   @@index([gymId, fullName])
   @@index([userId])
+  @@index([gymId, assignedTrainerStaffId])
   @@map("members")
 }
 
@@ -556,6 +572,7 @@ model MemberSubscription {
   soldBy      User?                @relation("SubscriptionSoldBy", fields: [soldById], references: [id], onDelete: SetNull)
   cancelledBy User?                @relation("SubscriptionCancelledBy", fields: [cancelledById], references: [id], onDelete: SetNull)
   freezes     SubscriptionFreeze[]
+  ptCredit    PtCredit?
 
   @@unique([gymId, id])
   @@index([gymId, memberId, startDate])
@@ -582,4 +599,126 @@ model SubscriptionFreeze {
 
   @@index([gymId, subscriptionId, startDate])
   @@map("subscription_freezes")
+}
+
+// ---------------------------------------------------------------------------------------------
+// Phase 6b: personal training
+// ---------------------------------------------------------------------------------------------
+
+/// A personal-training product: `sessionCount` sessions to use within `validityDays` days.
+/// Archived, never deleted. RLS: visible only when app.gym_id matches.
+model PtPackage {
+  id           String     @id @default(uuid(7)) @db.Uuid
+  gymId        String     @map("gym_id") @db.Uuid
+  name         String     @db.VarChar(100)
+  description  String?    @db.VarChar(1000)
+  sessionCount Int        @map("session_count") @db.SmallInt
+  validityDays Int        @map("validity_days") @db.SmallInt
+  /// GST included, in paise.
+  pricePaise   Int        @map("price_paise")
+  gstRateBps   Int        @default(0) @map("gst_rate_bps") @db.SmallInt
+  status       PlanStatus @default(ACTIVE)
+  sortOrder    Int        @default(0) @map("sort_order") @db.SmallInt
+  createdAt    DateTime   @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt    DateTime   @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  gym     Gym        @relation(fields: [gymId], references: [id], onDelete: Restrict)
+  credits PtCredit[]
+
+  @@unique([gymId, id])
+  @@unique([gymId, name])
+  @@index([gymId, status, sortOrder])
+  @@map("pt_packages")
+}
+
+enum PtCreditSource {
+  /// Bought as a PT package: its own validity dates and price.
+  PACKAGE
+  /// Included in a membership subscription: follows that subscription's dates and status.
+  PLAN
+
+  @@map("pt_credit_source")
+}
+
+/// A block of PT sessions a member can use with one trainer.
+/// RLS: visible when app.gym_id matches; with only app.user_id set, the member's own.
+model PtCredit {
+  id             String         @id @default(uuid(7)) @db.Uuid
+  gymId          String         @map("gym_id") @db.Uuid
+  memberId       String         @map("member_id") @db.Uuid
+  /// Current trainer (can be changed; each session records who delivered it).
+  trainerStaffId String         @map("trainer_staff_id") @db.Uuid
+  /// Selling branch (PACKAGE) or the subscription's branch (PLAN); its time zone is "today".
+  branchId       String         @map("branch_id") @db.Uuid
+  source         PtCreditSource
+  packageId      String?        @map("package_id") @db.Uuid
+  subscriptionId String?        @map("subscription_id") @db.Uuid
+  /// Package or plan name when sold.
+  name           String         @db.VarChar(100)
+  sessionsTotal  Int            @map("sessions_total") @db.SmallInt
+  /// Non-voided sessions logged. Changed only by atomic increments/decrements.
+  sessionsUsed   Int            @default(0) @map("sessions_used") @db.SmallInt
+  /// PACKAGE only; PLAN credits use the subscription's dates.
+  startDate      DateTime?      @map("start_date") @db.Date
+  endDate        DateTime?      @map("end_date") @db.Date
+  // ----- Money (PACKAGE only; 0 for PLAN). total = price - discount, GST included.
+  pricePaise     Int            @default(0) @map("price_paise")
+  discountPaise  Int            @default(0) @map("discount_paise")
+  discountReason String?        @map("discount_reason") @db.VarChar(200)
+  totalPaise     Int            @default(0) @map("total_paise")
+  gstRateBps     Int            @default(0) @map("gst_rate_bps") @db.SmallInt
+  soldById       String?        @map("sold_by_id") @db.Uuid
+  cancelledAt    DateTime?      @map("cancelled_at") @db.Timestamptz(3)
+  cancelledById  String?        @map("cancelled_by_id") @db.Uuid
+  cancelReason   String?        @map("cancel_reason") @db.VarChar(500)
+  createdAt      DateTime       @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt      DateTime       @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  member       Member              @relation(fields: [gymId, memberId], references: [gymId, id], onDelete: Restrict)
+  trainer      GymStaff            @relation(fields: [gymId, trainerStaffId], references: [gymId, id], onDelete: Restrict)
+  branch       GymBranch           @relation(fields: [gymId, branchId], references: [gymId, id], onDelete: Restrict)
+  package      PtPackage?          @relation(fields: [gymId, packageId], references: [gymId, id], onDelete: Restrict)
+  subscription MemberSubscription? @relation(fields: [gymId, subscriptionId], references: [gymId, id], onDelete: Restrict)
+  soldBy       User?               @relation("PtCreditSoldBy", fields: [soldById], references: [id], onDelete: SetNull)
+  cancelledBy  User?               @relation("PtCreditCancelledBy", fields: [cancelledById], references: [id], onDelete: SetNull)
+  sessions     PtSession[]
+
+  @@unique([gymId, id])
+  /// Target of pt_sessions' FK, so a session's member always matches its credit's member.
+  @@unique([gymId, id, memberId])
+  /// A subscription's included sessions are activated at most once.
+  @@unique([gymId, subscriptionId])
+  @@index([gymId, memberId])
+  @@index([gymId, trainerStaffId])
+  @@map("pt_credits")
+}
+
+/// One delivered PT session. Voided (never deleted) when logged by mistake.
+/// RLS: visible when app.gym_id matches; with only app.user_id set, the member's own.
+model PtSession {
+  id             String    @id @default(uuid(7)) @db.Uuid
+  gymId          String    @map("gym_id") @db.Uuid
+  creditId       String    @map("credit_id") @db.Uuid
+  memberId       String    @map("member_id") @db.Uuid
+  /// Who delivered it (stays correct if the credit's trainer changes later).
+  trainerStaffId String    @map("trainer_staff_id") @db.Uuid
+  sessionDate    DateTime  @map("session_date") @db.Date
+  /// Trainer's notes. Staff-only.
+  notes          String?   @db.VarChar(1000)
+  loggedById     String?   @map("logged_by_id") @db.Uuid
+  voidedAt       DateTime? @map("voided_at") @db.Timestamptz(3)
+  voidedById     String?   @map("voided_by_id") @db.Uuid
+  voidReason     String?   @map("void_reason") @db.VarChar(300)
+  createdAt      DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt      DateTime  @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  credit   PtCredit @relation(fields: [gymId, creditId, memberId], references: [gymId, id, memberId], onDelete: Restrict)
+  trainer  GymStaff @relation(fields: [gymId, trainerStaffId], references: [gymId, id], onDelete: Restrict)
+  loggedBy User?    @relation("PtSessionLoggedBy", fields: [loggedById], references: [id], onDelete: SetNull)
+  voidedBy User?    @relation("PtSessionVoidedBy", fields: [voidedById], references: [id], onDelete: SetNull)
+
+  @@index([gymId, creditId, sessionDate])
+  @@index([gymId, trainerStaffId, sessionDate])
+  @@index([gymId, memberId])
+  @@map("pt_sessions")
 }

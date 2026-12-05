@@ -1,6 +1,8 @@
 import { Router } from 'express';
 import { requireGymPermission } from '../../middlewares/requireGymPermission.js';
 import { validate } from '../../middlewares/validate.js';
+import * as ptCreditsController from '../pt/pt-credits.controller.js';
+import { trainerBodySchema } from '../pt/pt-credits.validation.js';
 import * as subscriptionsController from './subscriptions.controller.js';
 import {
   cancelBodySchema,
@@ -38,4 +40,11 @@ subscriptionsRouter.delete(
   requireGymPermission('subscriptions:write'),
   validate({ params: freezeParamsSchema }),
   subscriptionsController.endFreeze,
+);
+// Start using the PT sessions included in the subscription's plan.
+subscriptionsRouter.post(
+  '/:subscriptionId/pt-credit',
+  requireGymPermission('subscriptions:write'),
+  validate({ params: subscriptionParamsSchema, body: trainerBodySchema }),
+  ptCreditsController.activatePlanSessions,
 );

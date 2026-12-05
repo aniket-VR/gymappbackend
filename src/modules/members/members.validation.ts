@@ -62,6 +62,16 @@ export const updateMemberBodySchema = z
   .refine((body) => Object.keys(body).length > 0, 'at least one field is required')
   .openapi('UpdateMemberRequest');
 
+export const assignTrainerBodySchema = z
+  .object({
+    trainerStaffId: z.uuid().nullable().openapi({
+      description:
+        "Trainer's staff id (active, with a trainer profile, at the member's home branch); null unassigns.",
+    }),
+  })
+  .strict()
+  .openapi('AssignTrainerRequest');
+
 export const memberParamsSchema = z.object({ gymId: z.uuid(), memberId: z.uuid() });
 
 export const listMembersQuerySchema = z
@@ -77,4 +87,5 @@ export const listMembersQuerySchema = z
 
 export type CreateMemberBody = z.infer<typeof createMemberBodySchema>;
 export type UpdateMemberBody = z.infer<typeof updateMemberBodySchema>;
+export type AssignTrainerBody = z.infer<typeof assignTrainerBodySchema>;
 export type ListMembersQuery = z.infer<typeof listMembersQuerySchema>;

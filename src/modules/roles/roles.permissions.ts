@@ -27,6 +27,8 @@ export const PERMISSIONS = [
   'subscriptions:cancel',
   // Discounts above MAX_DISCOUNT_BPS_WITHOUT_APPROVAL of the amount.
   'discounts:unlimited',
+  // Log PT sessions for any trainer and void sessions. Anyone may log sessions they delivered.
+  'pt:manage',
 ] as const;
 
 export type Permission = (typeof PERMISSIONS)[number];
@@ -57,6 +59,7 @@ const ROLE_PERMISSIONS: Record<GymRole, readonly Permission[]> = {
     'subscriptions:write',
     'subscriptions:cancel',
     'discounts:unlimited',
+    'pt:manage',
   ],
   // Front desk: registers members and sells plans (discounts capped), cannot cancel sales.
   RECEPTIONIST: [

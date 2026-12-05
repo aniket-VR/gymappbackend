@@ -127,3 +127,20 @@ export async function createPlan(
   expect(res.status).toBe(201);
   return (dataOf(res) as { id: string }).id;
 }
+
+/** Adds a new user as TRAINER staff with a trainer profile; returns the user and staff id. */
+export async function addTrainer(
+  app: Express,
+  owner: TestUser,
+  gymId: string,
+  trainerBranchIds: string[] = [],
+) {
+  const user = await createUser(app);
+  const staffId = await addStaff(app, owner, gymId, user, 'TRAINER');
+  const res = await request(app)
+    .post(`/api/v1/gyms/${gymId}/staff/${staffId}/trainer-profile`)
+    .set('Authorization', owner.auth)
+    .send({ branchIds: trainerBranchIds });
+  expect(res.status).toBe(201);
+  return { user, staffId };
+}

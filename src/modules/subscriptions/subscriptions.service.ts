@@ -11,11 +11,9 @@ import {
 import {
   BadRequestError,
   ConflictError,
-  ForbiddenError,
   NotFoundError,
   ValidationError,
 } from '../../utils/errors.js';
-import { BASIS_POINTS } from '../../utils/money.js';
 import { type PaginationMeta, toSkipTake } from '../../utils/pagination.js';
 import { lockMember } from '../members/members.repository.js';
 import {
@@ -25,7 +23,7 @@ import {
   loadVisibleMember,
 } from '../members/members.service.js';
 import { findPlan } from '../plans/plans.repository.js';
-import { hasPermission } from '../roles/roles.permissions.js';
+import { assertDiscountAllowed } from './subscriptions.guards.js';
 import * as subscriptionsRepository from './subscriptions.repository.js';
 import type { SubscriptionWithDetails } from './subscriptions.repository.js';
 import { freezeUsage, rangeDays, rangesOverlap } from './subscriptions.rules.js';
@@ -34,7 +32,6 @@ import {
   type CancelBody,
   type FreezeBody,
   type ListSubscriptionsQuery,
-  MAX_DISCOUNT_BPS_WITHOUT_APPROVAL,
   type SellSubscriptionBody,
   START_DATE_WINDOW,
 } from './subscriptions.validation.js';
@@ -172,18 +169,7 @@ export async function sellSubscription(
 
     const admissionFeePaise = live.length === 0 ? plan.admissionFeePaise : 0;
     const grossPaise = plan.pricePaise + admissionFeePaise;
-    if (input.discountPaise > grossPaise) {
-      throw invalid('discountPaise', `cannot exceed the amount (${grossPaise} paise)`);
-    }
-    if (
-      input.discountPaise * BASIS_POINTS > grossPaise * MAX_DISCOUNT_BPS_WITHOUT_APPROVAL &&
-      !hasPermission(tenant.role, 'discounts:unlimited')
-    ) {
-      throw new ForbiddenError(
-        `Your role can give at most ${MAX_DISCOUNT_BPS_WITHOUT_APPROVAL / 100}% discount`,
-        'DISCOUNT_NOT_ALLOWED',
-      );
-    }
+    assertDiscountAllowed(tenant, grossPaise, input.discountPaise);
 
     const { id } = await subscriptionsRepository.createSubscription(db, {
       gymId: tenant.gymId,
