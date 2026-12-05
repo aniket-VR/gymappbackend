@@ -3,8 +3,8 @@
 Backend API for **GymConnect**, a multi-tenant gym management platform (modular monolith).
 Node.js · TypeScript (strict) · Express 5 · PostgreSQL · Prisma 7 · Zod · Pino · Swagger · Vitest.
 
-> **Status: Phase 1 (foundation).** Health endpoint, middleware, Swagger and tests only. No
-> authentication or business modules yet.
+> **Status: Phase 2 (authentication and users).** Accounts, login, rotating refresh tokens, password
+> reset, email verification and `/users/me`. Gyms, tenancy and gym roles arrive in Phase 3.
 
 ## Requirements
 
@@ -64,6 +64,7 @@ The password inside `DATABASE_URL` must match `POSTGRES_PASSWORD` (Docker) or th
 
 ```bash
 npm install        # also runs `prisma generate`
+npm run db:deploy  # apply database migrations
 npm run dev        # http://localhost:4000, restarts on file changes
 ```
 
@@ -87,6 +88,42 @@ Expected health response (HTTP 200, or 503 with `"status":"degraded"` when the d
 }
 ```
 
+## Authentication
+
+| Client                     | Access token (15 min)              | Refresh token (30 days, rotated on every use)                   |
+| -------------------------- | ---------------------------------- | --------------------------------------------------------------- |
+| React dashboards (`"web"`) | `Authorization: Bearer`, in memory | httpOnly `gc_refresh` cookie, `SameSite=Strict`, `/api/v1/auth` |
+| Flutter app (`"mobile"`)   | `Authorization: Bearer`            | JSON body; keep it in secure storage                            |
+
+- Web requests must send an `Origin` listed in `FRONTEND_ORIGINS`, and use `credentials: 'include'`.
+- Reusing an already-rotated refresh token revokes that whole session (theft protection). Mobile
+  clients must therefore never run two refreshes at once. Web tabs that race get
+  `401 REFRESH_TOKEN_ROTATED` and retry once.
+- Logout-all, password change and password reset invalidate every access token immediately.
+- There is no email provider yet: in development, emails (with their links) are written to the log.
+- Platform administrators are created only from the command line, never through the API:
+
+```bash
+npm run admin:create -- --email admin@example.com --name "Platform Admin"   # prompts for a password
+```
+
+```bash
+# Mobile: register, then call an authenticated endpoint
+curl -s -X POST localhost:4000/api/v1/auth/register -H 'Content-Type: application/json' \
+  -d '{"email":"owner@example.com","password":"correct-horse-battery","fullName":"Asha Patil","clientType":"mobile"}'
+curl -s localhost:4000/api/v1/users/me -H "Authorization: Bearer <accessToken>"
+curl -s -X POST localhost:4000/api/v1/auth/refresh -H 'Content-Type: application/json' \
+  -d '{"refreshToken":"<refreshToken>"}'
+
+# Web: the refresh token travels in the cookie jar
+curl -s -c jar -X POST localhost:4000/api/v1/auth/login -H 'Origin: http://localhost:5173' \
+  -H 'Content-Type: application/json' \
+  -d '{"email":"owner@example.com","password":"correct-horse-battery","clientType":"web"}'
+curl -s -b jar -c jar -X POST localhost:4000/api/v1/auth/refresh -H 'Origin: http://localhost:5173'
+```
+
+All endpoints, request bodies and error codes are documented in Swagger at `/api-docs`.
+
 ## Scripts
 
 | Command                           | Purpose                                             |
@@ -102,6 +139,7 @@ Expected health response (HTTP 200, or 503 with `"status":"degraded"` when the d
 | `npm run db:migrate`              | `prisma migrate dev` (create/apply migrations, dev) |
 | `npm run db:deploy`               | `prisma migrate deploy` (apply migrations, CI/prod) |
 | `npm run db:status` / `db:studio` | Migration status / Prisma Studio                    |
+| `npm run admin:create`            | Create or promote a platform administrator          |
 
 ## Testing
 
@@ -109,8 +147,10 @@ Expected health response (HTTP 200, or 503 with `"status":"degraded"` when the d
 npm test
 ```
 
-- Tests **never** use `DATABASE_URL`. They use `TEST_DATABASE_URL` or a dummy URL, so they cannot
-  touch development data.
+- Tests **never** use `DATABASE_URL`. They use `TEST_DATABASE_URL` or an unreachable dummy URL, so
+  they cannot touch development data.
+- The suite **deletes all rows** in the test database, so `TEST_DATABASE_URL`'s database name must
+  end in `_test`; otherwise the run refuses to start. Migrations are applied to it automatically.
 - Without a reachable test database, the real-database tests **skip**. Set `REQUIRE_DB_TESTS=true`
   (do this in CI) to make a missing database fail the run instead.
 
@@ -123,16 +163,19 @@ src/
   app.ts                builds the Express app (no listen) - used by server and tests
   server.ts             HTTP entrypoint, graceful shutdown
   config/               env (Zod-validated), logger, database, cors, openapi, swagger
-  middlewares/          requestLogger, notFound, errorHandler, validate, rateLimiter
+  middlewares/          requestLogger, notFound, errorHandler, validate, rateLimiter, authenticate
   modules/              one folder per business module (routes, controller, service,
                         repository*, validation, types)  *only where useful
     health/
+    auth/               register, login, refresh, logout, passwords, email verification
+    users/              /users/me
     index.ts            mounts module routers under /api/v1
-  integrations/         third-party adapters (payments, SMS, push) - empty for now
-  utils/                AppError classes, zod (OpenAPI-enabled)
+  integrations/         third-party adapters: mailer (log-only until the notifications phase)
+  utils/                AppError classes, zod (OpenAPI-enabled), password, openapi helpers
+scripts/                create-admin.ts
   types/                shared API response types
   generated/            Prisma client (git-ignored, created by `prisma generate`)
-tests/                  unit/, integration/, helpers.ts
+tests/                  unit/, integration/, setup/ (test DB guard, auth helpers), helpers.ts
 ```
 
 ## Conventions
@@ -143,6 +186,9 @@ tests/                  unit/, integration/, helpers.ts
 - Success: `{ "data": ..., "meta": ... }`. Error: `{ "error": { code, message, details?, requestId } }`.
 - UUID primary keys, UTC timestamps, money as integer paise (see comments in `schema.prisma`).
 - Use `.strict()` on request schemas so unknown fields (e.g. a client-sent `gymId`) are rejected.
+- Protected routes use the `authenticate` middleware and read the caller with `getAuth(req)`.
+- Repository functions take an optional `db` argument so services can run them inside
+  `prisma.$transaction`.
 
 ## Troubleshooting
 

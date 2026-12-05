@@ -1,5 +1,5 @@
 import { PrismaPg } from '@prisma/adapter-pg';
-import { PrismaClient } from '../generated/prisma/client.js';
+import { type Prisma, PrismaClient } from '../generated/prisma/client.js';
 import { env } from './env.js';
 import { logger } from './logger.js';
 
@@ -11,6 +11,12 @@ const adapter = new PrismaPg({
 
 /** The single PrismaClient for the process. Connections are opened lazily on first query. */
 export const prisma = new PrismaClient({ adapter });
+
+/**
+ * Either the root client or the client inside `prisma.$transaction(async (tx) => ...)`.
+ * Repository functions accept it so services decide where transaction boundaries go.
+ */
+export type Db = PrismaClient | Prisma.TransactionClient;
 
 const HEALTH_CHECK_TIMEOUT_MS = 2_000;
 

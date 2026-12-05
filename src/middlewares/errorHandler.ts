@@ -1,5 +1,6 @@
 import type { ErrorRequestHandler } from 'express';
 import { ZodError } from 'zod';
+import { Prisma } from '../generated/prisma/client.js';
 import type { ApiErrorResponse } from '../types/api.js';
 import { AppError, type ErrorDetail } from '../utils/errors.js';
 
@@ -42,6 +43,21 @@ function normalize(error: unknown): NormalizedError {
         message: issue.message,
       })),
     };
+  }
+
+  // Safety net for constraint violations a service did not anticipate (for example two
+  // concurrent registrations with the same email). The message never names columns or values.
+  if (error instanceof Prisma.PrismaClientKnownRequestError) {
+    if (error.code === 'P2002') {
+      return {
+        statusCode: 409,
+        code: 'CONFLICT',
+        message: 'A record with these details already exists',
+      };
+    }
+    if (error.code === 'P2025') {
+      return { statusCode: 404, code: 'NOT_FOUND', message: 'Resource not found' };
+    }
   }
 
   if (isBodyParserError(error)) {

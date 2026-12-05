@@ -58,4 +58,31 @@ describe('Swagger / OpenAPI', () => {
     expect(Object.keys(doc.paths['/api/v1/health']?.get.responses ?? {})).toEqual(['200', '503']);
     expect(doc.components.schemas).toHaveProperty('ErrorResponse');
   });
+
+  it('documents every auth and users endpoint, with bearer auth where required', async () => {
+    const res = await request(app).get('/api-docs.json');
+    const doc = res.body as {
+      paths: Record<string, Record<string, { security?: unknown[] }>>;
+      components: { securitySchemes: Record<string, unknown> };
+    };
+
+    for (const path of [
+      'register',
+      'login',
+      'refresh',
+      'logout',
+      'logout-all',
+      'change-password',
+      'forgot-password',
+      'reset-password',
+      'verify-email',
+      'resend-verification',
+    ]) {
+      expect(doc.paths).toHaveProperty([`/api/v1/auth/${path}`, 'post']);
+    }
+    expect(doc.paths['/api/v1/users/me']?.['get']?.security).toEqual([{ bearerAuth: [] }]);
+    expect(doc.paths['/api/v1/users/me']?.['patch']?.security).toEqual([{ bearerAuth: [] }]);
+    expect(doc.components.securitySchemes).toHaveProperty('bearerAuth');
+    expect(doc.components.securitySchemes).toHaveProperty('refreshCookie');
+  });
 });

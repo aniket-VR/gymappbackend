@@ -7,7 +7,11 @@ const allowedOrigins = new Set(env.FRONTEND_ORIGINS);
 // Origin header (the Flutter app, curl, server-to-server) are not browser cross-origin
 // requests, so CORS does not apply to them; they are protected by authentication instead.
 // A disallowed origin simply receives no CORS headers, and the browser blocks the response.
+//
+// `credentials: true` lets the dashboards send the httpOnly refresh-token cookie to
+// /api/v1/auth. It is safe only because the origin list is an explicit allow-list (never `*`).
 export const corsOptions: CorsOptions = {
+  credentials: true,
   origin: (origin, callback) => {
     callback(null, origin === undefined || allowedOrigins.has(origin));
   },

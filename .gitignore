@@ -15,3 +15,8 @@ build/
 
 # OS files
 .DS_Store
+# Generated Prisma client (recreated by `npm install` / `npm run db:generate`)
+src/generated/
+
+# Test coverage
+coverage/

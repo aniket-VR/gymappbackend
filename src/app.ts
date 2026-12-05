@@ -1,3 +1,4 @@
+import cookieParser from 'cookie-parser';
 import cors from 'cors';
 import express, { type Express } from 'express';
 import helmet from 'helmet';
@@ -43,6 +44,8 @@ export function createApp(): Express {
 
   // 6. Body parsing. Strict mode accepts only objects and arrays; the limit caps memory use.
   app.use(express.json({ limit: '1mb' }));
+  //    Cookies are only used for the web refresh token (see modules/auth/auth.cookies.ts).
+  app.use(cookieParser());
 
   // 7. Business routes.
   app.use('/api/v1', apiRouter);

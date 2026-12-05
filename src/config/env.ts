@@ -53,6 +53,17 @@ const envSchema = z
       .default(15 * 60 * 1000),
     RATE_LIMIT_MAX: z.coerce.number().int().positive().default(300),
     API_DOCS_ENABLED: z.enum(['true', 'false']).optional(),
+
+    // --- Authentication (Phase 2) ---
+    ACCESS_TOKEN_TTL_SECONDS: z.coerce.number().int().min(60).max(3600).default(900),
+    REFRESH_TOKEN_TTL_DAYS: z.coerce.number().int().min(1).max(90).default(30),
+    BCRYPT_ROUNDS: z.coerce.number().int().min(4).max(15).default(12),
+    // Failed attempts allowed per IP per RATE_LIMIT_WINDOW_MS on login, register, password reset.
+    AUTH_RATE_LIMIT_MAX: z.coerce.number().int().positive().default(20),
+    // Requests allowed per IP per RATE_LIMIT_WINDOW_MS on endpoints that send email.
+    EMAIL_RATE_LIMIT_MAX: z.coerce.number().int().positive().default(5),
+    // Web page that receives password-reset and email-verification links.
+    APP_WEB_URL: originSchema.default('http://localhost:5173'),
   })
   .superRefine((env, ctx) => {
     if (env.JWT_ACCESS_SECRET === env.JWT_REFRESH_SECRET) {
@@ -63,6 +74,13 @@ const envSchema = z
       });
     }
     if (env.NODE_ENV === 'production') {
+      if (env.BCRYPT_ROUNDS < 12) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['BCRYPT_ROUNDS'],
+          message: 'must be at least 12 in production',
+        });
+      }
       for (const key of ['JWT_ACCESS_SECRET', 'JWT_REFRESH_SECRET', 'DATABASE_URL'] as const) {
         if (env[key].includes(PLACEHOLDER_MARKER)) {
           ctx.addIssue({
