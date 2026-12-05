@@ -44,6 +44,14 @@ describe('role permissions', () => {
     ]);
   });
 
+  it('lets every role see membership plans, but only OWNER/MANAGER set them', () => {
+    expect(GYM_ROLES.every((role) => hasPermission(role, 'plans:read'))).toBe(true);
+    expect(GYM_ROLES.filter((role) => hasPermission(role, 'plans:manage'))).toEqual([
+      'OWNER',
+      'MANAGER',
+    ]);
+  });
+
   it('TRAINER cannot see the staff list', () => {
     expect(hasPermission('TRAINER', 'staff:read')).toBe(false);
   });

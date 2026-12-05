@@ -24,6 +24,7 @@ describe.skipIf(!databaseReachable)('tenant isolation (real PostgreSQL)', () => 
   let ownerB: TestUser;
   let gymB: { gymId: string; branchId: string };
   let gymBStaffId: string;
+  let gymBPlanId: string;
 
   beforeAll(async () => {
     await resetDatabase();
@@ -34,6 +35,11 @@ describe.skipIf(!databaseReachable)('tenant isolation (real PostgreSQL)', () => 
     gymB = await createGym(app, ownerB, 'Gym B');
     const trainer = await createUser(app);
     gymBStaffId = await addStaff(app, ownerB, gymB.gymId, trainer, 'TRAINER');
+    const plan = await request(app)
+      .post(`/api/v1/gyms/${gymB.gymId}/plans`)
+      .set('Authorization', ownerB.auth)
+      .send({ name: 'Gold', durationValue: 1, durationUnit: 'MONTH', pricePaise: 100000 });
+    gymBPlanId = (plan.body as { data: { id: string } }).data.id;
   });
   afterEach(() => {
     vi.restoreAllMocks();
@@ -62,6 +68,14 @@ describe.skipIf(!databaseReachable)('tenant isolation (real PostgreSQL)', () => 
       ['post', `${g}/staff/${gymBStaffId}/trainer-profile`, {}],
       ['patch', `${g}/staff/${gymBStaffId}/trainer-profile`, { bio: 'Pwned' }],
       ['delete', `${g}/staff/${gymBStaffId}/trainer-profile`, undefined],
+      ['get', `${g}/plans`, undefined],
+      [
+        'post',
+        `${g}/plans`,
+        { name: 'Pwned', durationValue: 1, durationUnit: 'DAY', pricePaise: 0 },
+      ],
+      ['get', `${g}/plans/${gymBPlanId}`, undefined],
+      ['patch', `${g}/plans/${gymBPlanId}`, { pricePaise: 0 }],
     ] as const;
   };
 
@@ -89,6 +103,10 @@ describe.skipIf(!databaseReachable)('tenant isolation (real PostgreSQL)', () => 
       .get(`/api/v1/gyms/${gymB.gymId}/staff`)
       .set('Authorization', ownerB.auth);
     expect(staff.body).toMatchObject({ meta: { total: 2 } });
+    const plan = await request(app)
+      .get(`/api/v1/gyms/${gymB.gymId}/plans/${gymBPlanId}`)
+      .set('Authorization', ownerB.auth);
+    expect(plan.body).toMatchObject({ data: { name: 'Gold', pricePaise: 100000 } });
   });
 
   it('ignores attempts to name another gym in the body', async () => {

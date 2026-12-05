@@ -46,6 +46,60 @@ describe.skipIf(!databaseReachable)('Row-Level Security (real PostgreSQL)', () =
     expect(await prisma.staffProfile.count()).toBe(0);
     expect(await prisma.trainerProfile.count()).toBe(0);
     expect(await prisma.trainerBranch.count()).toBe(0);
+    expect(await prisma.membershipPlan.count()).toBe(0);
+    expect(await prisma.membershipPlanBranch.count()).toBe(0);
+  });
+
+  it('isolates Phase 5 tables (plans written in gym A are invisible and immutable from gym B)', async () => {
+    const plan = await withTenant({ gymId: gymA.gymId, userId: ownerA.id }, async (db) => {
+      const created = await db.membershipPlan.create({
+        data: {
+          gymId: gymA.gymId,
+          name: 'Gold',
+          durationValue: 1,
+          durationUnit: 'MONTH',
+          pricePaise: 100000,
+        },
+      });
+      await db.membershipPlanBranch.create({
+        data: { gymId: gymA.gymId, planId: created.id, branchId: gymA.branchId },
+      });
+      return created;
+    });
+    const fromB = await withTenant({ gymId: gymB.gymId, userId: ownerA.id }, async (db) => ({
+      plans: await db.membershipPlan.count(),
+      branches: await db.membershipPlanBranch.count(),
+      updated: (
+        await db.membershipPlan.updateMany({ where: { id: plan.id }, data: { pricePaise: 1 } })
+      ).count,
+    }));
+    expect(fromB).toEqual({ plans: 0, branches: 0, updated: 0 });
+  });
+
+  it('enforces plan CHECK constraints in the database itself', async () => {
+    const insert = (data: {
+      durationValue: number;
+      durationUnit: 'DAY' | 'MONTH';
+      pricePaise: number;
+      freezeDaysAllowed?: number;
+    }) =>
+      withTenant({ gymId: gymA.gymId, userId: ownerA.id }, (db) =>
+        db.membershipPlan.create({
+          data: { gymId: gymA.gymId, name: `P${Math.random()}`, ...data },
+        }),
+      );
+    await expect(
+      insert({ durationValue: 121, durationUnit: 'MONTH', pricePaise: 1 }),
+    ).rejects.toThrow();
+    await expect(
+      insert({ durationValue: 1, durationUnit: 'MONTH', pricePaise: -1 }),
+    ).rejects.toThrow();
+    await expect(
+      insert({ durationValue: 1, durationUnit: 'MONTH', pricePaise: 1, freezeDaysAllowed: 5 }),
+    ).rejects.toThrow();
+    await expect(
+      insert({ durationValue: 365, durationUnit: 'DAY', pricePaise: 1 }),
+    ).resolves.toBeTruthy();
   });
 
   it('isolates Phase 4 tables too (profiles written in gym A are invisible from gym B)', async () => {

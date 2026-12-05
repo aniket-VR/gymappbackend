@@ -111,6 +111,10 @@ describe('Swagger / OpenAPI', () => {
       ['/api/v1/gyms/{gymId}/staff/{staffId}/trainer-profile', 'post'],
       ['/api/v1/gyms/{gymId}/staff/{staffId}/trainer-profile', 'patch'],
       ['/api/v1/gyms/{gymId}/staff/{staffId}/trainer-profile', 'delete'],
+      ['/api/v1/gyms/{gymId}/plans', 'get'],
+      ['/api/v1/gyms/{gymId}/plans', 'post'],
+      ['/api/v1/gyms/{gymId}/plans/{planId}', 'get'],
+      ['/api/v1/gyms/{gymId}/plans/{planId}', 'patch'],
       ['/api/v1/admin/gyms', 'get'],
       ['/api/v1/admin/gyms/{gymId}/status', 'patch'],
     ];

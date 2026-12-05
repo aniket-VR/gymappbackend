@@ -3,9 +3,9 @@
 Backend API for **GymConnect**, a multi-tenant gym management platform (modular monolith).
 Node.js · TypeScript (strict) · Express 5 · PostgreSQL · Prisma 7 · Zod · Pino · Swagger · Vitest.
 
-> **Status: Phase 4 (staff and trainers).** Authentication (Phase 2); gyms, branches, per-gym staff
+> **Status: Phase 5 (membership plans).** Authentication (Phase 2); gyms, branches, per-gym staff
 > roles, central tenant authorization and PostgreSQL Row-Level Security (Phase 3); staff HR
-> profiles and a trainer directory (Phase 4).
+> profiles and a trainer directory (Phase 4); membership plans with GST (Phase 5).
 
 ## Requirements
 
@@ -116,7 +116,8 @@ it could bypass RLS it **refuses to start in production** and logs an error in d
   request. Not staff (or revoked) → `404 GYM_NOT_FOUND`; gym suspended → `403 GYM_SUSPENDED`; role
   lacks the permission → `403 INSUFFICIENT_ROLE`. It sets `req.tenant` (`getTenant(req)`).
 - Tenant tables (`gym_branches`, `gym_staff`, `gym_staff_branches`, `staff_profiles`,
-  `trainer_profiles`, `trainer_branches`, and every future one) have
+  `trainer_profiles`, `trainer_branches`, `membership_plans`, `membership_plan_branches`, and every
+  future one) have
   RLS FORCEd on. Query them only inside `withTenant()` / `withUserContext()`
   (`src/config/tenancy.ts`); their repositories require a `TenantDb`, so forgetting is a compile
   error. Outside that context they return no rows.
@@ -144,6 +145,33 @@ it could bypass RLS it **refuses to start in production** and logs an error in d
     drops trainer branches outside it automatically.
   - `isPublic` is stored now and used by gym discovery (Phase 13); nothing is public yet.
 - Personal-training packages and assigning members to trainers come with members (Phase 6).
+
+## Membership plans
+
+- `GET|POST /gyms/:gymId/plans`, `GET|PATCH /gyms/:gymId/plans/:planId`. Every role can read
+  plans (`plans:read`); only OWNER and MANAGER can create or change them (`plans:manage`).
+- Terms: `durationValue` + `durationUnit` (`DAY` up to 3650, `MONTH` up to 120), `pricePaise` and
+  `admissionFeePaise` (**GST included**, integer paise), `gstRateBps` (1800 = 18%; 0 if the gym
+  does not charge GST), `sessionLimit` (null = unlimited), `ptSessionsIncluded`, and a freeze
+  allowance (`freezeDaysAllowed` + `freezeCountAllowed`, both 0 or both set).
+- Responses include `taxBreakdown` (taxable value + GST in each amount), computed with
+  `splitInclusiveGst()` in `src/utils/money.ts`; the parts always add up to the amount exactly.
+  The gym sets its own GST rate; confirm the applicable rate with an accountant.
+- `branchIds: null` = valid at every branch. Branch-restricted staff see gym-wide plans and plans
+  at their branches, and (as managers) can only create or change plans limited to their branches.
+- Plans are never deleted: `PATCH {"status":"ARCHIVED"}` stops selling one, `"ACTIVE"` restores
+  it. Names are unique per gym ignoring case (archived included). At most 100 active plans.
+- Edits affect future sales only: subscriptions (Phase 6) copy the plan's terms when sold.
+  Session limits are enforced at check-in (Phase 7); freezing and PT usage arrive in Phase 6.
+
+```bash
+curl -s -X POST localhost:4000/api/v1/gyms/$GYM_ID/plans -H "Authorization: Bearer $TOKEN" \
+  -H 'Content-Type: application/json' \
+  -d '{"name":"Quarterly Unlimited","durationValue":3,"durationUnit":"MONTH","pricePaise":499900,"admissionFeePaise":50000,"gstRateBps":1800,"freezeDaysAllowed":15,"freezeCountAllowed":2}'
+curl -s "localhost:4000/api/v1/gyms/$GYM_ID/plans?branchId=$BRANCH_ID" -H "Authorization: Bearer $TOKEN"
+curl -s -X PATCH localhost:4000/api/v1/gyms/$GYM_ID/plans/$PLAN_ID -H "Authorization: Bearer $TOKEN" \
+  -H 'Content-Type: application/json' -d '{"status":"ARCHIVED"}'
+```
 
 ```bash
 STAFF_ID=...   # from GET /gyms/$GYM_ID/staff
@@ -253,10 +281,11 @@ src/
     gyms/               gyms + branches
     staff/              gym staff, role assignment, HR profiles (staff.guards.ts: shared rules)
     trainers/           trainer profiles and the trainer directory
+    plans/              membership plans (pricing, GST, freeze/session/PT allowances)
     admin/              platform-admin endpoints
     index.ts            mounts module routers under /api/v1
   integrations/         third-party adapters: mailer (log-only until the notifications phase)
-  utils/                AppError classes, zod (OpenAPI-enabled), password, openapi helpers
+  utils/                AppError classes, zod (OpenAPI-enabled), password, openapi, money (GST)
 scripts/                create-admin.ts, create-app-db-user.ts
   types/                shared API response types
   generated/            Prisma client (git-ignored, created by `prisma generate`)

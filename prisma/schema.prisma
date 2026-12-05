@@ -183,9 +183,10 @@ model Gym {
   createdAt   DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt   DateTime  @updatedAt @map("updated_at") @db.Timestamptz(3)
 
-  createdBy User?       @relation("GymCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
-  branches  GymBranch[]
-  staff     GymStaff[]
+  createdBy       User?            @relation("GymCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
+  branches        GymBranch[]
+  staff           GymStaff[]
+  membershipPlans MembershipPlan[]
 
   @@index([status])
   @@index([createdById])
@@ -211,9 +212,10 @@ model GymBranch {
   createdAt    DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt    DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
 
-  gym             Gym              @relation(fields: [gymId], references: [id], onDelete: Restrict)
+  gym             Gym                    @relation(fields: [gymId], references: [id], onDelete: Restrict)
   staffAccess     GymStaffBranch[]
   trainerBranches TrainerBranch[]
+  planBranches    MembershipPlanBranch[]
 
   /// Target of composite foreign keys, so child rows cannot point at another gym's branch.
   @@unique([gymId, id])
@@ -354,4 +356,80 @@ model TrainerBranch {
   @@id([staffId, branchId])
   @@index([gymId, branchId])
   @@map("trainer_branches")
+}
+
+// ---------------------------------------------------------------------------------------------
+// Phase 5: membership plans
+// ---------------------------------------------------------------------------------------------
+
+enum PlanStatus {
+  /// On sale.
+  ACTIVE
+  /// Retired: no longer sold, kept for history. Can be restored.
+  ARCHIVED
+
+  @@map("plan_status")
+}
+
+enum PlanDurationUnit {
+  DAY
+  /// Calendar months (a 1-month plan from 31 Jan ends on the last day of February).
+  MONTH
+
+  @@map("plan_duration_unit")
+}
+
+/// A membership product the gym sells. Subscriptions (Phase 6) copy its terms when sold, so
+/// editing a plan never changes memberships already sold. Never hard-deleted: archive instead.
+/// RLS: visible only when app.gym_id matches.
+model MembershipPlan {
+  id                 String           @id @default(uuid(7)) @db.Uuid
+  gymId              String           @map("gym_id") @db.Uuid
+  /// Unique per gym (case-insensitive, checked by the API; exact match enforced here).
+  name               String           @db.VarChar(100)
+  description        String?          @db.VarChar(1000)
+  status             PlanStatus       @default(ACTIVE)
+  durationValue      Int              @map("duration_value") @db.SmallInt
+  durationUnit       PlanDurationUnit @map("duration_unit")
+  /// What the member pays for the plan, GST included, in paise.
+  pricePaise         Int              @map("price_paise")
+  /// One-time fee charged with a member's first subscription, GST included, in paise. 0 = none.
+  admissionFeePaise  Int              @default(0) @map("admission_fee_paise")
+  /// GST rate in basis points (1800 = 18%). 0 when the gym does not charge GST.
+  gstRateBps         Int              @default(0) @map("gst_rate_bps") @db.SmallInt
+  /// Visits allowed during the plan; null = unlimited. Enforced at check-in (Phase 7).
+  sessionLimit       Int?             @map("session_limit") @db.SmallInt
+  /// Personal-training sessions bundled with the plan (used from Phase 6).
+  ptSessionsIncluded Int              @default(0) @map("pt_sessions_included") @db.SmallInt
+  /// Total days, and number of separate times, a member may pause the plan. Both 0 = no freezing.
+  freezeDaysAllowed  Int              @default(0) @map("freeze_days_allowed") @db.SmallInt
+  freezeCountAllowed Int              @default(0) @map("freeze_count_allowed") @db.SmallInt
+  /// Display order in apps (ascending), then name.
+  sortOrder          Int              @default(0) @map("sort_order") @db.SmallInt
+  createdAt          DateTime         @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt          DateTime         @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  gym      Gym                    @relation(fields: [gymId], references: [id], onDelete: Restrict)
+  branches MembershipPlanBranch[]
+
+  @@unique([gymId, id])
+  @@unique([gymId, name])
+  @@index([gymId, status, sortOrder])
+  @@map("membership_plans")
+}
+
+/// Limits a plan to specific branches. No rows = valid at every branch.
+/// RLS: visible only when app.gym_id matches.
+model MembershipPlanBranch {
+  gymId     String   @map("gym_id") @db.Uuid
+  planId    String   @map("plan_id") @db.Uuid
+  branchId  String   @map("branch_id") @db.Uuid
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  plan   MembershipPlan @relation(fields: [gymId, planId], references: [gymId, id], onDelete: Cascade)
+  branch GymBranch      @relation(fields: [gymId, branchId], references: [gymId, id], onDelete: Cascade)
+
+  @@id([planId, branchId])
+  @@index([gymId, branchId])
+  @@map("membership_plan_branches")
 }

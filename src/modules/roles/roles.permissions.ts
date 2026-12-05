@@ -16,6 +16,9 @@ export const PERMISSIONS = [
   'trainers:read',
   // Create, edit and remove any trainer profile. Trainers may always edit their own bio.
   'trainers:manage',
+  // Membership plans: everyone at the desk needs to see what is on sale; pricing is managers'.
+  'plans:read',
+  'plans:manage',
 ] as const;
 
 export type Permission = (typeof PERMISSIONS)[number];
@@ -39,9 +42,11 @@ const ROLE_PERMISSIONS: Record<GymRole, readonly Permission[]> = {
     'staff:hr',
     'trainers:read',
     'trainers:manage',
+    'plans:read',
+    'plans:manage',
   ],
-  RECEPTIONIST: ['gym:read', 'branches:read', 'staff:read', 'trainers:read'],
-  TRAINER: ['gym:read', 'branches:read', 'trainers:read'],
+  RECEPTIONIST: ['gym:read', 'branches:read', 'staff:read', 'trainers:read', 'plans:read'],
+  TRAINER: ['gym:read', 'branches:read', 'trainers:read', 'plans:read'],
 };
 
 /**

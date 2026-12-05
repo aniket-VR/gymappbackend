@@ -3,6 +3,7 @@ import { registerAdminDocs } from '../modules/admin/admin.docs.js';
 import { registerAuthDocs } from '../modules/auth/auth.docs.js';
 import { registerGymsDocs } from '../modules/gyms/gyms.docs.js';
 import { registerHealthDocs } from '../modules/health/health.docs.js';
+import { registerPlansDocs } from '../modules/plans/plans.docs.js';
 import { registerRolesDocs } from '../modules/roles/roles.docs.js';
 import { registerStaffDocs } from '../modules/staff/staff.docs.js';
 import { registerTrainersDocs } from '../modules/trainers/trainers.docs.js';
@@ -29,6 +30,7 @@ export function buildOpenApiDocument() {
   registerGymsDocs(registry);
   registerStaffDocs(registry);
   registerTrainersDocs(registry);
+  registerPlansDocs(registry);
   registerAdminDocs(registry);
 
   return new OpenApiGeneratorV31(registry.definitions).generateDocument({
