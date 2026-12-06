@@ -4,6 +4,7 @@ import { env } from './config/env.js';
 import { logger } from './config/logger.js';
 import { createRedisConnection } from './config/redis.js';
 import { isRowLevelSecurityEnforced } from './config/tenancy.js';
+import { runBillingJobs } from './modules/billing/billing.renewals.js';
 import { deliverOne, findDueDeliveries } from './modules/notifications/notifications.delivery.js';
 import {
   closeQueue,
@@ -65,6 +66,8 @@ async function main(): Promise<void> {
         await enqueueDeliveries(await findDueDeliveries(SWEEP_BATCH));
       } else if (job.name === 'reminders') {
         await runReminders();
+        // Platform subscriptions: renewal invoices and billing alerts (daily, idempotent).
+        await runBillingJobs();
       }
     },
     { connection: connection.duplicate(), concurrency: 1 },

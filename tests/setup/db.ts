@@ -23,7 +23,9 @@ afterAll(async () => {
   if (ownerPrisma !== prisma) await ownerPrisma.$disconnect();
 });
 
-/** Deletes all rows. Refuses to run against any database whose name does not end in "_test". */
+/**
+ * Deletes all rows (but keeps the platform tiers the migration seeds: tests that change tiers
+ * restore them). Refuses to run against any database whose name does not end in "_test". */
 export async function resetDatabase(): Promise<void> {
   const rows = await ownerPrisma.$queryRaw<{ name: string }[]>`SELECT current_database() AS name`;
   const name = rows[0]?.name ?? '';
@@ -38,5 +40,7 @@ export async function resetDatabase(): Promise<void> {
                    members, member_subscriptions, subscription_freezes,
                    pt_packages, pt_credits, pt_sessions, check_ins, payments, receipt_sequences,
                    expense_categories, expenses, gym_notification_settings, notifications,
-                   notification_deliveries, push_devices CASCADE`;
+                   notification_deliveries, push_devices,
+                   platform_subscriptions, platform_invoices, platform_plan_requests,
+                   platform_invoice_sequences CASCADE`;
 }

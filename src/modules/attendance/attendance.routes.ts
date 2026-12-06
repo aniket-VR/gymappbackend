@@ -1,5 +1,8 @@
 import { Router } from 'express';
-import { requireGymPermission } from '../../middlewares/requireGymPermission.js';
+import {
+  requireGymPermission,
+  requirePlanFeature,
+} from '../../middlewares/requireGymPermission.js';
 import { validate } from '../../middlewares/validate.js';
 import * as controller from './attendance.controller.js';
 import {
@@ -34,9 +37,11 @@ attendanceRouter.get(
   validate({ query: eligibilityQuerySchema }),
   controller.getEligibility,
 );
+// QR self check-in is a platform tier feature.
 attendanceRouter.get(
   '/code',
   requireGymPermission('attendance:write'),
+  requirePlanFeature('SELF_CHECK_IN'),
   validate({ query: codeQuerySchema }),
   controller.issueCheckInCode,
 );

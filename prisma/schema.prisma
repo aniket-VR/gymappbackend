@@ -116,6 +116,11 @@ model User {
   notifications               Notification[]
   pushDevices                 PushDevice[]
   notificationSettingsUpdated GymNotificationSettings[] @relation("NotificationSettingsUpdatedBy")
+  platformInvoicesIssued      PlatformInvoice[]         @relation("PlatformInvoiceIssuedBy")
+  platformPaymentsRecorded    PlatformInvoice[]         @relation("PlatformPaymentRecordedBy")
+  platformInvoicesVoided      PlatformInvoice[]         @relation("PlatformInvoiceVoidedBy")
+  platformPlanRequests        PlatformPlanRequest[]     @relation("PlatformPlanRequestedBy")
+  platformPlanRequestsHandled PlatformPlanRequest[]     @relation("PlatformPlanRequestHandledBy")
 
   @@map("users")
 }
@@ -222,6 +227,9 @@ model Gym {
   expenseCategories    ExpenseCategory[]
   notificationSettings GymNotificationSettings?
   notifications        Notification[]
+  platformSubscription PlatformSubscription?
+  platformInvoices     PlatformInvoice[]
+  platformPlanRequests PlatformPlanRequest[]
 
   @@index([status])
   @@index([createdById])
@@ -1015,6 +1023,10 @@ enum NotificationType {
   MEMBERSHIP_EXPIRED
   PAYMENT_DUE
   STAFF_DIGEST
+  /// Phase 12, to gym owners: a platform invoice was issued / paid; access ending, grace, read-only.
+  PLATFORM_INVOICE
+  PLATFORM_PAYMENT
+  PLATFORM_BILLING_ALERT
 
   @@map("notification_type")
 }
@@ -1145,4 +1157,210 @@ model PushDevice {
 
   @@index([userId])
   @@map("push_devices")
+}
+
+// =============================================================================================
+// Phase 12: platform subscriptions (what gyms pay GymConnect)
+// =============================================================================================
+
+/// Tier-gated features. Checked in code (see src/modules/billing/billing.entitlement.ts).
+enum PlatformFeature {
+  /// Financial, membership, attendance and trainer reports (the dashboard is always included).
+  REPORTS
+  /// CSV downloads of reports.
+  REPORT_EXPORT
+  /// Member self check-in by scanning the branch QR code.
+  SELF_CHECK_IN
+  /// Push notifications to the member app (email and the in-app inbox are always included).
+  PUSH_NOTIFICATIONS
+
+  @@map("platform_feature")
+}
+
+enum PlatformPlanStatus {
+  ACTIVE
+  ARCHIVED
+
+  @@map("platform_plan_status")
+}
+
+enum BillingCycle {
+  MONTHLY
+  YEARLY
+
+  @@map("billing_cycle")
+}
+
+enum PlatformInvoiceStatus {
+  OPEN
+  PAID
+  VOID
+
+  @@map("platform_invoice_status")
+}
+
+enum PlatformPlanRequestStatus {
+  OPEN
+  FULFILLED
+  DECLINED
+  CANCELLED
+
+  @@map("platform_plan_request_status")
+}
+
+/// A tier gyms subscribe to. Managed by platform administrators; archived, never deleted.
+/// Limits are null for "unlimited". Prices are GST-inclusive. Not under RLS (platform catalog).
+model PlatformPlan {
+  id                String             @id @default(uuid(7)) @db.Uuid
+  /// Stable handle, e.g. "growth" (CHECK-constrained format).
+  code              String             @unique @db.VarChar(40)
+  name              String             @unique @db.VarChar(80)
+  description       String?            @db.VarChar(500)
+  status            PlatformPlanStatus @default(ACTIVE)
+  /// Listed to gym owners. Private tiers are for custom deals, assigned by an administrator.
+  isPublic          Boolean            @default(true) @map("is_public")
+  /// The tier new gyms try for free. Exactly one at a time (exclusion constraint).
+  isTrialDefault    Boolean            @default(false) @map("is_trial_default")
+  sortOrder         Int                @default(0) @map("sort_order")
+  maxBranches       Int?               @map("max_branches")
+  /// Members with a current or upcoming (non-cancelled) subscription.
+  maxActiveMembers  Int?               @map("max_active_members")
+  /// Active staff logins, owners included.
+  maxStaff          Int?               @map("max_staff")
+  features          PlatformFeature[]  @default([])
+  monthlyPricePaise Int                @map("monthly_price_paise")
+  /// Null when the tier is not sold yearly.
+  yearlyPricePaise  Int?               @map("yearly_price_paise")
+  gstRateBps        Int                @default(1800) @map("gst_rate_bps")
+  createdAt         DateTime           @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt         DateTime           @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  trials   PlatformSubscription[]
+  invoices PlatformInvoice[]
+  requests PlatformPlanRequest[]
+
+  @@index([status, sortOrder])
+  @@map("platform_plans")
+}
+
+/// One per gym: its free trial and grace period. What the gym may do on a given day is worked
+/// out from this row and the gym's paid invoices (billing.rules.ts), never stored as a status.
+/// RLS: the gym's own row in its context; every row in the platform context.
+model PlatformSubscription {
+  gymId        String   @id @map("gym_id") @db.Uuid
+  trialPlanId  String   @map("trial_plan_id") @db.Uuid
+  trialStartOn DateTime @map("trial_start_on") @db.Date
+  /// Last day of the trial (inclusive), in the platform time zone.
+  trialEndOn   DateTime @map("trial_end_on") @db.Date
+  /// Days after paid (or trial) access ends before the gym becomes read-only.
+  graceDays    Int      @map("grace_days")
+  createdAt    DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt    DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  gym       Gym          @relation(fields: [gymId], references: [id], onDelete: Restrict)
+  trialPlan PlatformPlan @relation(fields: [trialPlanId], references: [id], onDelete: Restrict)
+
+  @@index([trialPlanId])
+  @@map("platform_subscriptions")
+}
+
+/// A GST invoice from the platform to a gym for one tier and period. Paid in full offline and
+/// recorded by an administrator; a paid invoice gives the gym its tier from periodStart to
+/// periodEnd. Voided, never deleted. Seller, buyer and plan are copied at issue.
+/// RLS: the gym's own rows in its context; every row in the platform context.
+model PlatformInvoice {
+  id                  String                @id @default(uuid(7)) @db.Uuid
+  gymId               String                @map("gym_id") @db.Uuid
+  planId              String                @map("plan_id") @db.Uuid
+  planName            String                @map("plan_name") @db.VarChar(80)
+  billingCycle        BillingCycle          @map("billing_cycle")
+  periodStart         DateTime              @map("period_start") @db.Date
+  periodEnd           DateTime              @map("period_end") @db.Date
+  /// Indian financial year of issuedOn, e.g. "2026-27".
+  financialYear       String                @map("financial_year") @db.VarChar(7)
+  invoiceNumber       Int                   @map("invoice_number")
+  /// As printed, e.g. "GC/2026-27/00001". Fixed at issue.
+  invoiceNo           String                @unique @map("invoice_no") @db.VarChar(40)
+  listPricePaise      Int                   @map("list_price_paise")
+  discountPaise       Int                   @default(0) @map("discount_paise")
+  discountReason      String?               @map("discount_reason") @db.VarChar(300)
+  totalPaise          Int                   @map("total_paise")
+  gstRateBps          Int                   @map("gst_rate_bps")
+  taxablePaise        Int                   @map("taxable_paise")
+  gstPaise            Int                   @map("gst_paise")
+  sellerName          String                @map("seller_name") @db.VarChar(200)
+  sellerGstin         String?               @map("seller_gstin") @db.Char(15)
+  buyerName           String                @map("buyer_name") @db.VarChar(200)
+  buyerGstin          String?               @map("buyer_gstin") @db.Char(15)
+  issuedOn            DateTime              @map("issued_on") @db.Date
+  dueOn               DateTime              @map("due_on") @db.Date
+  status              PlatformInvoiceStatus @default(OPEN)
+  /// Issued by the worker for the next period (at most one live one per gym and start date).
+  autoRenewal         Boolean               @default(false) @map("auto_renewal")
+  issuedById          String?               @map("issued_by_id") @db.Uuid
+  paidOn              DateTime?             @map("paid_on") @db.Date
+  paidAt              DateTime?             @map("paid_at") @db.Timestamptz(3)
+  paymentMethod       PaymentMethod?        @map("payment_method")
+  paymentReference    String?               @map("payment_reference") @db.VarChar(100)
+  paymentRecordedById String?               @map("payment_recorded_by_id") @db.Uuid
+  voidedAt            DateTime?             @map("voided_at") @db.Timestamptz(3)
+  voidedById          String?               @map("voided_by_id") @db.Uuid
+  voidReason          String?               @map("void_reason") @db.VarChar(300)
+  createdAt           DateTime              @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt           DateTime              @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  gym               Gym                   @relation(fields: [gymId], references: [id], onDelete: Restrict)
+  plan              PlatformPlan          @relation(fields: [planId], references: [id], onDelete: Restrict)
+  issuedBy          User?                 @relation("PlatformInvoiceIssuedBy", fields: [issuedById], references: [id], onDelete: SetNull)
+  paymentRecordedBy User?                 @relation("PlatformPaymentRecordedBy", fields: [paymentRecordedById], references: [id], onDelete: SetNull)
+  voidedBy          User?                 @relation("PlatformInvoiceVoidedBy", fields: [voidedById], references: [id], onDelete: SetNull)
+  requests          PlatformPlanRequest[]
+
+  @@unique([financialYear, invoiceNumber])
+  @@index([gymId, status, periodEnd])
+  @@index([gymId, issuedOn])
+  @@index([status, dueOn])
+  @@index([planId])
+  @@map("platform_invoices")
+}
+
+/// The last platform invoice number issued per financial year (gapless, like receipts).
+/// Not under RLS: holds no gym data; only reachable through the billing repository.
+model PlatformInvoiceSequence {
+  financialYear String   @id @map("financial_year") @db.VarChar(7)
+  lastNumber    Int      @map("last_number")
+  updatedAt     DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  @@map("platform_invoice_sequences")
+}
+
+/// A gym owner's request to move to another tier or billing cycle. An administrator answers it
+/// by issuing an invoice (FULFILLED) or declining it. At most one OPEN request per gym.
+/// RLS: the gym's own rows in its context; every row in the platform context.
+model PlatformPlanRequest {
+  id            String                    @id @default(uuid(7)) @db.Uuid
+  gymId         String                    @map("gym_id") @db.Uuid
+  planId        String                    @map("plan_id") @db.Uuid
+  billingCycle  BillingCycle              @map("billing_cycle")
+  note          String?                   @db.VarChar(500)
+  status        PlatformPlanRequestStatus @default(OPEN)
+  requestedById String?                   @map("requested_by_id") @db.Uuid
+  handledById   String?                   @map("handled_by_id") @db.Uuid
+  handledAt     DateTime?                 @map("handled_at") @db.Timestamptz(3)
+  declineReason String?                   @map("decline_reason") @db.VarChar(300)
+  invoiceId     String?                   @map("invoice_id") @db.Uuid
+  createdAt     DateTime                  @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt     DateTime                  @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  gym         Gym              @relation(fields: [gymId], references: [id], onDelete: Restrict)
+  plan        PlatformPlan     @relation(fields: [planId], references: [id], onDelete: Restrict)
+  invoice     PlatformInvoice? @relation(fields: [invoiceId], references: [id], onDelete: Restrict)
+  requestedBy User?            @relation("PlatformPlanRequestedBy", fields: [requestedById], references: [id], onDelete: SetNull)
+  handledBy   User?            @relation("PlatformPlanRequestHandledBy", fields: [handledById], references: [id], onDelete: SetNull)
+
+  @@index([gymId, createdAt])
+  @@index([status, createdAt])
+  @@index([planId])
+  @@index([invoiceId])
+  @@map("platform_plan_requests")
 }

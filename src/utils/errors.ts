@@ -42,6 +42,13 @@ export class UnauthorizedError extends AppError {
   }
 }
 
+/** The gym's GymConnect subscription does not allow this (e.g. read-only after it lapsed). */
+export class PaymentRequiredError extends AppError {
+  constructor(message: string, code: string) {
+    super(402, code, message);
+  }
+}
+
 export class ForbiddenError extends AppError {
   constructor(message = 'You do not have permission to perform this action', code = 'FORBIDDEN') {
     super(403, code, message);

@@ -7,8 +7,17 @@ import { addDays, type CalendarDate, daysBetween } from '../../utils/dates.js';
 
 // Pure rules for who gets what, on which channel, and when. No database access: unit-tested.
 
-/** Receipts are transactional: they ignore the member's opt-outs. */
-export const ESSENTIAL_TYPES: readonly NotificationType[] = ['PAYMENT_RECEIPT', 'REFUND_RECEIPT'];
+/**
+ * Transactional: they ignore the recipient's opt-outs. Receipts, and the platform's billing
+ * notices to gym owners (invoices, payments, access ending, read-only).
+ */
+export const ESSENTIAL_TYPES: readonly NotificationType[] = [
+  'PAYMENT_RECEIPT',
+  'REFUND_RECEIPT',
+  'PLATFORM_INVOICE',
+  'PLATFORM_PAYMENT',
+  'PLATFORM_BILLING_ALERT',
+];
 
 /** Channels besides the in-app inbox (which every notification is). */
 export const TYPE_CHANNELS: Record<NotificationType, readonly NotificationChannel[]> = {
@@ -21,7 +30,17 @@ export const TYPE_CHANNELS: Record<NotificationType, readonly NotificationChanne
   MEMBERSHIP_EXPIRED: ['EMAIL', 'PUSH'],
   PAYMENT_DUE: ['EMAIL', 'PUSH'],
   STAFF_DIGEST: ['EMAIL'],
+  PLATFORM_INVOICE: ['EMAIL'],
+  PLATFORM_PAYMENT: ['EMAIL'],
+  PLATFORM_BILLING_ALERT: ['EMAIL'],
 };
+
+/** Notifications from GymConnect itself to a gym's owners (about the gym's subscription). */
+export const PLATFORM_TYPES: readonly NotificationType[] = [
+  'PLATFORM_INVOICE',
+  'PLATFORM_PAYMENT',
+  'PLATFORM_BILLING_ALERT',
+];
 
 export interface UserPreferences {
   notifyEmail: boolean;

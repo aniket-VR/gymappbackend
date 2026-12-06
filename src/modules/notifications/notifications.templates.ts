@@ -1,6 +1,6 @@
 import type { NotificationType } from '../../generated/prisma/client.js';
 import { type CalendarDate } from '../../utils/dates.js';
-import { formatDate, formatRupees } from './notifications.rules.js';
+import { formatDate, formatRupees, PLATFORM_TYPES } from './notifications.rules.js';
 
 // What each notification says. Pure functions: rendered once, when the notification is created.
 
@@ -181,8 +181,101 @@ export function emailText(
   content: { type: NotificationType; body: string },
   essential: boolean,
 ): string {
-  const footer = essential
-    ? 'You receive this because you are a member. Open the GymConnect app for details.'
-    : 'You can turn these emails off in the GymConnect app: Settings > Notifications.';
+  const footer = PLATFORM_TYPES.includes(content.type)
+    ? "You receive this because you own this gym on GymConnect. See the gym's Billing page."
+    : essential
+      ? 'You receive this because you are a member. Open the GymConnect app for details.'
+      : 'You can turn these emails off in the GymConnect app: Settings > Notifications.';
   return `${content.body}\n\n--\n${footer}`;
+}
+
+// ----- Platform billing (Phase 12): from GymConnect to a gym's owners -------------------------
+
+export function platformInvoice(input: {
+  gymId: string;
+  gymName: string;
+  invoiceId: string;
+  invoiceNo: string;
+  planName: string;
+  periodStart: CalendarDate;
+  periodEnd: CalendarDate;
+  totalPaise: number;
+  dueOn: CalendarDate;
+}): NotificationContent {
+  return {
+    type: 'PLATFORM_INVOICE',
+    title: clip(`GymConnect invoice ${input.invoiceNo} for ${input.gymName}`, 150),
+    body:
+      `Invoice ${input.invoiceNo}: ${input.planName} plan from ${formatDate(input.periodStart)} ` +
+      `to ${formatDate(input.periodEnd)}, ${formatRupees(input.totalPaise)} (GST included), ` +
+      `due by ${formatDate(input.dueOn)}.`,
+    data: { gymId: input.gymId, platformInvoiceId: input.invoiceId },
+  };
+}
+
+export function platformPayment(input: {
+  gymId: string;
+  gymName: string;
+  invoiceId: string;
+  invoiceNo: string;
+  planName: string;
+  totalPaise: number;
+  periodEnd: CalendarDate;
+}): NotificationContent {
+  return {
+    type: 'PLATFORM_PAYMENT',
+    title: clip(`Payment received: GymConnect invoice ${input.invoiceNo}`, 150),
+    body:
+      `Thank you. ${formatRupees(input.totalPaise)} was received for invoice ${input.invoiceNo}. ` +
+      `${input.gymName} is on the ${input.planName} plan until ${formatDate(input.periodEnd)}.`,
+    data: { gymId: input.gymId, platformInvoiceId: input.invoiceId },
+  };
+}
+
+export function platformBillingAlert(input: {
+  gymId: string;
+  gymName: string;
+  kind: 'TRIAL_ENDING' | 'ACCESS_ENDING' | 'GRACE_STARTED' | 'READ_ONLY_TOMORROW' | 'READ_ONLY';
+  planName: string;
+  accessEndsOn: CalendarDate;
+  graceEndsOn: CalendarDate;
+  daysLeft: number;
+}): NotificationContent {
+  const days = (n: number) => (n === 1 ? '1 day' : `${n} days`);
+  const readOnlyOn = formatDate(input.graceEndsOn);
+  const text: Record<typeof input.kind, [string, string]> = {
+    TRIAL_ENDING: [
+      `Your GymConnect trial ends in ${days(input.daysLeft)}`,
+      `The free trial of ${input.gymName} ends on ${formatDate(input.accessEndsOn)}. ` +
+        'Choose a plan under Billing to keep everything running.',
+    ],
+    ACCESS_ENDING: [
+      `Your GymConnect plan ends in ${days(input.daysLeft)}`,
+      `${input.gymName}'s ${input.planName} plan is paid until ${formatDate(input.accessEndsOn)}. ` +
+        'Pay the renewal invoice under Billing to avoid interruption.',
+    ],
+    GRACE_STARTED: [
+      `GymConnect payment overdue for ${input.gymName}`,
+      `${input.gymName}'s access ended on ${formatDate(input.accessEndsOn)}. Everything keeps ` +
+        `working until ${readOnlyOn}; after that the gym becomes read-only until payment.`,
+    ],
+    READ_ONLY_TOMORROW: [
+      `${input.gymName} becomes read-only tomorrow`,
+      `GymConnect payment for ${input.gymName} is still due. From tomorrow staff can only view ` +
+        'and export data until the invoice is paid.',
+    ],
+    READ_ONLY: [
+      `${input.gymName} is now read-only`,
+      `GymConnect payment for ${input.gymName} is overdue, so the gym is read-only: staff can ` +
+        'view and export data, but not make changes. Pay under Billing to restore it. ' +
+        'Nothing has been deleted.',
+    ],
+  };
+  const [title, body] = text[input.kind];
+  return {
+    type: 'PLATFORM_BILLING_ALERT',
+    title: clip(title, 150),
+    body,
+    data: { gymId: input.gymId, alert: input.kind },
+  };
 }

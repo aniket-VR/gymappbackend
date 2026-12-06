@@ -70,6 +70,27 @@ export function withWorkerContext<T>(fn: (db: TenantDb) => Promise<T>): Promise<
   });
 }
 
+/**
+ * Platform billing context: no gym, no user, `app.platform` on. Only the platform_* billing
+ * tables have a policy that honours it (every gym's rows). Used by the super-admin billing
+ * routes (behind requirePlatformRole) and the worker's billing jobs; never by gym routes.
+ */
+export function withPlatformContext<T>(fn: (db: TenantDb) => Promise<T>): Promise<T> {
+  return prisma.$transaction(async (tx) => {
+    await tx.$queryRaw`SELECT set_config('app.platform', 'on', true)`;
+    return fn(await setTenantContext(tx, { gymId: null, userId: null }));
+  });
+}
+
+/**
+ * Switches an open platform transaction to one gym's context (platform access off), e.g. to
+ * notify the gym's owners in the same transaction as the billing change they are told about.
+ */
+export async function switchToGym(tx: TenantDb, gymId: string): Promise<TenantDb> {
+  await tx.$queryRaw`SELECT set_config('app.platform', '', true)`;
+  return setTenantContext(tx, { gymId, userId: null });
+}
+
 /** Longest a single report query may run before PostgreSQL cancels it. */
 export const REPORT_STATEMENT_TIMEOUT_MS = 15_000;
 

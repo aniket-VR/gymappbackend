@@ -6,6 +6,7 @@ import {
   isRowLevelSecurityEnforced,
   withReportTenant,
   withTenant,
+  withPlatformContext,
   withUserContext,
   withWorkerContext,
 } from '../../src/config/tenancy.js';
@@ -60,6 +61,10 @@ describe.skipIf(!databaseReachable)('Row-Level Security (real PostgreSQL)', () =
     expect(await prisma.notification.count()).toBe(0);
     expect(await prisma.notificationDelivery.count()).toBe(0);
     expect(await prisma.gymNotificationSettings.count()).toBe(0);
+    expect(await prisma.platformSubscription.count()).toBe(0);
+    expect(await prisma.platformInvoice.count()).toBe(0);
+    expect(await prisma.platformPlanRequest.count()).toBe(0);
+    expect(await prisma.platformInvoiceSequence.count()).toBe(0);
   });
 
   /** A member of gym A with one subscription and one freeze, written directly. */
@@ -615,6 +620,136 @@ describe.skipIf(!databaseReachable)('Row-Level Security (real PostgreSQL)', () =
     });
     // Outside the worker context the flag is off.
     expect(await prisma.notificationDelivery.count()).toBe(0);
+  });
+
+  /** A platform invoice for a gym, written in the platform context. */
+  const invoiceData = (gymId: string, planId: string, n: number) => ({
+    gymId,
+    planId,
+    planName: 'Starter',
+    billingCycle: 'MONTHLY' as const,
+    periodStart: new Date('2027-01-01'),
+    periodEnd: new Date('2027-01-31'),
+    financialYear: '2026-27',
+    invoiceNumber: n,
+    invoiceNo: `GC/2026-27/${n}`,
+    listPricePaise: 11800,
+    totalPaise: 11800,
+    gstRateBps: 1800,
+    taxablePaise: 10000,
+    gstPaise: 1800,
+    sellerName: 'GymConnect',
+    buyerName: 'Gym',
+    issuedOn: new Date('2026-12-25'),
+    dueOn: new Date('2027-01-01'),
+  });
+
+  it('gyms read their own billing rows but cannot change them; only the platform context can', async () => {
+    const plan = await prisma.platformPlan.findFirstOrThrow({ where: { code: 'starter' } });
+    const invoice = await withPlatformContext((db) =>
+      db.platformInvoice.create({ data: invoiceData(gymA.gymId, plan.id, 1) }),
+    );
+    const platform = await withPlatformContext(async (db) => ({
+      subscriptions: await db.platformSubscription.count(),
+      invoices: await db.platformInvoice.count(),
+      branches: await db.gymBranch.count(),
+      members: await db.member.count(),
+      notifications: await db.notification.count(),
+    }));
+    // Every gym's billing rows, and nothing of the gyms' own data.
+    expect(platform).toEqual({
+      subscriptions: 2,
+      invoices: 1,
+      branches: 0,
+      members: 0,
+      notifications: 0,
+    });
+
+    const asA = { gymId: gymA.gymId, userId: ownerA.id };
+    const seen = await withTenant(asA, async (db) => ({
+      subscriptions: await db.platformSubscription.count(),
+      invoices: await db.platformInvoice.count(),
+      markedPaid: (
+        await db.platformInvoice.updateMany({
+          data: { status: 'PAID', paidAt: new Date(), paidOn: new Date(), paymentMethod: 'CASH' },
+        })
+      ).count,
+      trialExtended: (
+        await db.platformSubscription.updateMany({ data: { trialEndOn: new Date('2030-01-01') } })
+      ).count,
+      sequences: await db.platformInvoiceSequence.count(),
+    }));
+    expect(seen).toEqual({
+      subscriptions: 1,
+      invoices: 1,
+      markedPaid: 0,
+      trialExtended: 0,
+      sequences: 0,
+    });
+    // Gym B sees nothing of gym A's invoice.
+    await withTenant({ gymId: gymB.gymId, userId: ownerA.id }, async (db) => {
+      expect(await db.platformInvoice.findUnique({ where: { id: invoice.id } })).toBeNull();
+    });
+    // No inserting invoices, no deleting billing rows, no bumping invoice numbers from a gym.
+    await expect(
+      withTenant(asA, (db) =>
+        db.platformInvoice.create({ data: invoiceData(gymA.gymId, plan.id, 2) }),
+      ),
+    ).rejects.toThrow();
+    await expect(withTenant(asA, (db) => db.platformSubscription.deleteMany({}))).rejects.toThrow();
+    await expect(
+      withTenant(asA, (db) =>
+        db.platformInvoiceSequence.create({ data: { financialYear: '2026-27', lastNumber: 99 } }),
+      ),
+    ).rejects.toThrow();
+    // Requests: a gym writes its own, never another gym's.
+    await withTenant(asA, (db) =>
+      db.platformPlanRequest.create({
+        data: { gymId: gymA.gymId, planId: plan.id, billingCycle: 'MONTHLY' },
+      }),
+    );
+    await expect(
+      withTenant(asA, (db) =>
+        db.platformPlanRequest.create({
+          data: { gymId: gymB.gymId, planId: plan.id, billingCycle: 'MONTHLY' },
+        }),
+      ),
+    ).rejects.toThrow();
+    // Outside the platform context the flag is off.
+    expect(await prisma.platformInvoice.count()).toBe(0);
+  });
+
+  it('the database keeps billing rows well-formed', async () => {
+    const plan = await prisma.platformPlan.findFirstOrThrow({ where: { code: 'starter' } });
+    const create = (data: Partial<ReturnType<typeof invoiceData>> & Record<string, unknown>) =>
+      withPlatformContext((db) =>
+        db.platformInvoice.create({ data: { ...invoiceData(gymA.gymId, plan.id, 7), ...data } }),
+      );
+    await expect(create({ totalPaise: 11000 })).rejects.toThrow();
+    await expect(
+      create({ discountPaise: 100, totalPaise: 11700, gstPaise: 1700 }),
+    ).rejects.toThrow();
+    await expect(create({ status: 'PAID' })).rejects.toThrow();
+    await expect(create({ periodEnd: new Date('2026-12-31') })).rejects.toThrow();
+    // One live renewal invoice per gym and start date.
+    await create({ autoRenewal: true });
+    await expect(
+      create({ autoRenewal: true, invoiceNumber: 8, invoiceNo: 'GC/2026-27/8' }),
+    ).rejects.toThrow();
+    // One open tier request per gym.
+    const request = { gymId: gymA.gymId, planId: plan.id, billingCycle: 'MONTHLY' as const };
+    await withTenant({ gymId: gymA.gymId, userId: ownerA.id }, (db) =>
+      db.platformPlanRequest.create({ data: request }),
+    );
+    await expect(
+      withTenant({ gymId: gymA.gymId, userId: ownerA.id }, (db) =>
+        db.platformPlanRequest.create({ data: request }),
+      ),
+    ).rejects.toThrow();
+    // One trial tier.
+    await expect(
+      prisma.platformPlan.update({ where: { id: plan.id }, data: { isTrialDefault: true } }),
+    ).rejects.toThrow();
   });
 
   it('the database keeps notifications, deliveries and settings well-formed', async () => {

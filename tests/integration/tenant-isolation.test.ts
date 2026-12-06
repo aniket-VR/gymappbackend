@@ -251,6 +251,15 @@ describe.skipIf(!databaseReachable)('tenant isolation (real PostgreSQL)', () => 
       ['get', `${g}/reports/inactive-members`, undefined],
       ['get', `${g}/reports/trainers`, undefined],
       ['get', `${g}/reports/collections?branchId=${gymB.branchId}&format=csv`, undefined],
+      ['get', `${g}/billing`, undefined],
+      ['get', `${g}/billing/plans`, undefined],
+      ['get', `${g}/billing/invoices`, undefined],
+      ['get', `${g}/billing/plan-requests`, undefined],
+      [
+        'post',
+        `${g}/billing/plan-requests`,
+        { planId: '00000000-0000-7000-8000-000000000000', billingCycle: 'MONTHLY' },
+      ],
       [
         'post',
         `${g}/payroll/salary-payouts`,

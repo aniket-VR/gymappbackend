@@ -15,6 +15,8 @@ import {
 import * as staffRepository from './staff.repository.js';
 import { type StaffData, toStaffData } from './staff.types.js';
 import type { AddStaffBody, ListStaffQuery, UpdateStaffBody } from './staff.validation.js';
+import { assertWithinLimit } from '../billing/billing.entitlement.js';
+import { countActiveStaff } from '../billing/billing.repository.js';
 
 // ----- Guards ---------------------------------------------------------------------------------
 
@@ -80,7 +82,10 @@ export async function addStaff(tenant: TenantContext, input: AddStaffBody): Prom
     let staffId: string;
     if (existing?.status === 'ACTIVE') {
       throw new ConflictError('This person is already on the staff', 'ALREADY_STAFF');
-    } else if (existing) {
+    }
+    // Every active login (owners included) takes a seat of the platform tier.
+    await assertWithinLimit(db, tenant.gymId, 'staff', () => countActiveStaff(db, tenant.gymId));
+    if (existing) {
       await staffRepository.updateStaff(db, tenant.gymId, existing.id, {
         role: input.role,
         status: 'ACTIVE',

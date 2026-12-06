@@ -1,5 +1,6 @@
 import { Router } from 'express';
-import { requireGymPermission } from '../../middlewares/requireGymPermission.js';
+import { getEntitlement, requireGymPermission } from '../../middlewares/requireGymPermission.js';
+import { assertFeature } from '../billing/billing.entitlement.js';
 import { validate } from '../../middlewares/validate.js';
 import * as controller from './reports.controller.js';
 import {
@@ -19,6 +20,14 @@ reportsRouter.use((_req, res, next) => {
   next();
 });
 reportsRouter.use(requireGymPermission('reports:read'));
+// Platform tier: the dashboard comes with every plan; the other reports, and CSV downloads, are
+// tier features. (`format` is validated per route; only the exact value "csv" downloads.)
+reportsRouter.use((req, _res, next) => {
+  const entitlement = getEntitlement(req);
+  if (req.path !== '/dashboard') assertFeature(entitlement, 'REPORTS');
+  if (req.query['format'] === 'csv') assertFeature(entitlement, 'REPORT_EXPORT');
+  next();
+});
 
 reportsRouter.get('/dashboard', validate({ query: dashboardQuerySchema }), controller.getDashboard);
 reportsRouter.get(

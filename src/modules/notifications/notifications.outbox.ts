@@ -1,4 +1,5 @@
 import type { TenantDb } from '../../config/tenancy.js';
+import { hasFeature, loadEntitlement } from '../billing/billing.entitlement.js';
 import { enqueueDeliveries } from './notifications.queue.js';
 import * as repository from './notifications.repository.js';
 import { deliveryChannels } from './notifications.rules.js';
@@ -15,6 +16,17 @@ import type { NotificationContent } from './notifications.templates.js';
  */
 export class Outbox {
   private readonly queued: { id: string; gymId: string; attempts: number }[] = [];
+  private readonly pushByGym = new Map<string, boolean>();
+
+  /** Whether the gym's platform tier includes push notifications (looked up once per gym). */
+  private async pushIncluded(db: TenantDb, gymId: string): Promise<boolean> {
+    let included = this.pushByGym.get(gymId);
+    if (included === undefined) {
+      included = hasFeature(await loadEntitlement(db, gymId), 'PUSH_NOTIFICATIONS');
+      this.pushByGym.set(gymId, included);
+    }
+    return included;
+  }
 
   /**
    * Notifies one user. Nothing for suspended or missing users. Opt-outs drop channels (not the
@@ -47,7 +59,11 @@ export class Outbox {
       dedupeKey: input.dedupeKey ?? null,
     });
     if (!created) return false;
-    const channels = deliveryChannels(input.content.type, user);
+    let channels = deliveryChannels(input.content.type, user);
+    // App push is a tier feature (email and the inbox are not).
+    if (channels.includes('PUSH') && !(await this.pushIncluded(db, input.gymId))) {
+      channels = channels.filter((channel) => channel !== 'PUSH');
+    }
     if (channels.length > 0) {
       const deliveries = await repository.insertDeliveries(
         db,

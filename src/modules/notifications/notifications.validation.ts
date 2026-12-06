@@ -12,6 +12,9 @@ export const notificationTypeSchema = z
     'MEMBERSHIP_EXPIRED',
     'PAYMENT_DUE',
     'STAFF_DIGEST',
+    'PLATFORM_INVOICE',
+    'PLATFORM_PAYMENT',
+    'PLATFORM_BILLING_ALERT',
   ])
   .openapi('NotificationType');
 export const staffDigestSchema = z

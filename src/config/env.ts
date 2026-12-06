@@ -1,10 +1,20 @@
 import { config as loadDotenv } from 'dotenv';
 import { z } from 'zod';
+import { isValidGstin } from '../utils/gstin.js';
 
 // Load `.env` into process.env. Variables that are already set (CI, Docker, Vitest) win.
 loadDotenv({ quiet: true });
 
 const PLACEHOLDER_MARKER = 'change-me';
+
+function isTimeZone(value: string): boolean {
+  try {
+    new Intl.DateTimeFormat('en-US', { timeZone: value });
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 const originSchema = z.string().transform((value, ctx) => {
   try {
@@ -95,6 +105,26 @@ const envSchema = z
       .transform((v) => v.replace(/\\n/g, '\n'))
       .optional(),
     NOTIFICATION_RETENTION_DAYS: z.coerce.number().int().min(30).max(730).default(180),
+
+    // --- Platform subscriptions (Phase 12) ---
+    // Billing dates (trials, invoice periods, grace) are calendar days in this time zone.
+    PLATFORM_TIMEZONE: z
+      .string()
+      .default('Asia/Kolkata')
+      .refine(isTimeZone, 'must be an IANA time zone, e.g. Asia/Kolkata'),
+    // Free trial of a new gym, in days (0 = none: the gym starts in its grace period).
+    PLATFORM_TRIAL_DAYS: z.coerce.number().int().min(0).max(90).default(14),
+    // Days after access ends (trial or paid period) before a gym becomes read-only.
+    PLATFORM_GRACE_DAYS: z.coerce.number().int().min(0).max(90).default(7),
+    // Renewal invoices are issued this many days before a paid period ends.
+    PLATFORM_RENEWAL_NOTICE_DAYS: z.coerce.number().int().min(1).max(60).default(7),
+    // Seller on platform invoices, and their number prefix: "GC/2026-27/00001".
+    PLATFORM_INVOICE_PREFIX: z
+      .string()
+      .regex(/^[A-Z0-9]{1,10}$/, 'must be 1-10 capital letters or digits')
+      .default('GC'),
+    PLATFORM_LEGAL_NAME: z.string().trim().min(2).max(200).default('GymConnect'),
+    PLATFORM_GSTIN: z.string().refine(isValidGstin, 'must be a valid GSTIN').optional(),
   })
   .superRefine((env, ctx) => {
     if ([env.JWT_ACCESS_SECRET, env.JWT_REFRESH_SECRET].includes(env.CHECK_IN_CODE_SECRET)) {

@@ -1,5 +1,6 @@
-import { createDefaultCategories } from '../expenses/expense-categories.repository.js';
 import { randomBytes } from 'node:crypto';
+import { startTrial } from '../billing/billing.service.js';
+import { createDefaultCategories } from '../expenses/expense-categories.repository.js';
 import { prisma } from '../../config/database.js';
 import { setTenantContext, withUserContext } from '../../config/tenancy.js';
 import type { AuthContext } from '../../middlewares/authenticate.js';
@@ -18,8 +19,9 @@ import {
 import type { CreateGymBody, UpdateGymBody } from './gyms.validation.js';
 
 /**
- * Abuse guard until platform subscriptions (Phase 12) set real plan limits. Two concurrent
- * requests can overshoot by one; that is acceptable for an anti-spam limit.
+ * Abuse guard: every new gym gets a free platform trial (Phase 12), so one account may not
+ * create gyms without bound. Two concurrent requests can overshoot by one; that is acceptable
+ * for an anti-spam limit. Each gym's own limits come from its platform tier.
  */
 export const MAX_GYMS_PER_USER = 10;
 
@@ -94,6 +96,7 @@ export async function createGym(
     });
     await createStaff(db, { gymId: gym.id, userId: auth.userId, role: 'OWNER', addedById: null });
     await createDefaultCategories(db, gym.id);
+    await startTrial(db, gym.id);
 
     return { gym: toGymData(gym), branch: toBranchData(createdBranch), role: 'OWNER' as const };
   });

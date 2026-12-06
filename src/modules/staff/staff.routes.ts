@@ -32,9 +32,10 @@ staffRouter.patch(
   validate({ params: staffParamsSchema, body: updateStaffBodySchema }),
   staffController.updateStaff,
 );
+// Allowed on a read-only gym too: a dismissed employee must always be lockable out.
 staffRouter.delete(
   '/:staffId',
-  requireGymPermission('staff:manage'),
+  requireGymPermission('staff:manage', { allowWhenReadOnly: true }),
   validate({ params: staffParamsSchema }),
   staffController.revokeStaff,
 );

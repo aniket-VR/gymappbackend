@@ -129,4 +129,28 @@ describe('parseEnv', () => {
       '-----BEGIN PRIVATE KEY-----\nabc\n-----END PRIVATE KEY-----\n',
     );
   });
+
+  it('validates the platform billing settings and defaults them', () => {
+    expect(parseEnv(valid)).toMatchObject({
+      PLATFORM_TIMEZONE: 'Asia/Kolkata',
+      PLATFORM_TRIAL_DAYS: 14,
+      PLATFORM_GRACE_DAYS: 7,
+      PLATFORM_RENEWAL_NOTICE_DAYS: 7,
+      PLATFORM_INVOICE_PREFIX: 'GC',
+      PLATFORM_LEGAL_NAME: 'GymConnect',
+    });
+    expect(() => parseEnv({ ...valid, PLATFORM_TIMEZONE: 'Mars/Olympus' })).toThrow(
+      /PLATFORM_TIMEZONE/,
+    );
+    expect(() => parseEnv({ ...valid, PLATFORM_GSTIN: '27AAPFU0939F1ZA' })).toThrow(
+      /PLATFORM_GSTIN/,
+    );
+    expect(() => parseEnv({ ...valid, PLATFORM_INVOICE_PREFIX: 'gc/' })).toThrow(
+      /PLATFORM_INVOICE_PREFIX/,
+    );
+    expect(() => parseEnv({ ...valid, PLATFORM_GRACE_DAYS: '91' })).toThrow(/PLATFORM_GRACE_DAYS/);
+    expect(parseEnv({ ...valid, PLATFORM_GSTIN: '27AAPFU0939F1ZV' }).PLATFORM_GSTIN).toBe(
+      '27AAPFU0939F1ZV',
+    );
+  });
 });

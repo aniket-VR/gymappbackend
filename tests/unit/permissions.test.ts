@@ -29,6 +29,14 @@ describe('role permissions', () => {
     }
   });
 
+  it('shows platform invoices to OWNER and MANAGER; only OWNER asks for another tier', () => {
+    expect(GYM_ROLES.filter((role) => hasPermission(role, 'billing:read'))).toEqual([
+      'OWNER',
+      'MANAGER',
+    ]);
+    expect(GYM_ROLES.filter((role) => hasPermission(role, 'billing:manage'))).toEqual(['OWNER']);
+  });
+
   it('keeps employment details (staff:hr) to OWNER and MANAGER', () => {
     expect(GYM_ROLES.filter((role) => hasPermission(role, 'staff:hr'))).toEqual([
       'OWNER',

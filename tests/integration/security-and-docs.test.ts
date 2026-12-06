@@ -196,9 +196,44 @@ describe('Swagger / OpenAPI', () => {
       ['/api/v1/users/me/memberships/{memberId}', 'delete'],
       ['/api/v1/admin/gyms', 'get'],
       ['/api/v1/admin/gyms/{gymId}/status', 'patch'],
+      ['/api/v1/gyms/{gymId}/billing', 'get'],
+      ['/api/v1/gyms/{gymId}/billing/plans', 'get'],
+      ['/api/v1/gyms/{gymId}/billing/invoices', 'get'],
+      ['/api/v1/gyms/{gymId}/billing/invoices/{invoiceId}', 'get'],
+      ['/api/v1/gyms/{gymId}/billing/plan-requests', 'get'],
+      ['/api/v1/gyms/{gymId}/billing/plan-requests', 'post'],
+      ['/api/v1/gyms/{gymId}/billing/plan-requests/{requestId}/cancel', 'post'],
+      ['/api/v1/admin/platform-plans', 'get'],
+      ['/api/v1/admin/platform-plans', 'post'],
+      ['/api/v1/admin/platform-plans/{planId}', 'patch'],
+      ['/api/v1/admin/gyms/{gymId}/billing', 'get'],
+      ['/api/v1/admin/gyms/{gymId}/billing', 'patch'],
+      ['/api/v1/admin/gyms/{gymId}/platform-invoices', 'post'],
+      ['/api/v1/admin/platform-invoices', 'get'],
+      ['/api/v1/admin/platform-invoices/{invoiceId}', 'get'],
+      ['/api/v1/admin/platform-invoices/{invoiceId}/payment', 'post'],
+      ['/api/v1/admin/platform-invoices/{invoiceId}/void', 'post'],
+      ['/api/v1/admin/platform-plan-requests', 'get'],
+      ['/api/v1/admin/platform-plan-requests/{requestId}/decline', 'post'],
     ];
     for (const [path, method] of expected) {
       expect(paths[path]?.[method]?.security, `${method} ${path}`).toEqual([{ bearerAuth: [] }]);
     }
+  });
+
+  it('documents 402 SUBSCRIPTION_READ_ONLY on every gym-scoped write, and only there', async () => {
+    const res = await request(app).get('/api-docs.json');
+    const paths = (
+      res.body as { paths: Record<string, Record<string, { responses: Record<string, unknown> }>> }
+    ).paths;
+    let writes = 0;
+    for (const [path, item] of Object.entries(paths)) {
+      for (const [method, operation] of Object.entries(item)) {
+        const gymWrite = path.startsWith('/api/v1/gyms/{gymId}') && method !== 'get';
+        if (gymWrite) writes += 1;
+        expect('402' in operation.responses, `${method} ${path}`).toBe(gymWrite);
+      }
+    }
+    expect(writes).toBeGreaterThan(40);
   });
 });

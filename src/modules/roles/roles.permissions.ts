@@ -50,6 +50,10 @@ export const PERMISSIONS = [
   // Reports (dashboard, finances, memberships, attendance, trainers), within the caller's
   // branches. Figures that include salaries also need payroll:manage.
   'reports:read',
+  // The gym's GymConnect subscription: invoices and the tiers on offer (billing:read); asking
+  // for another tier (billing:manage, owners only). Status and limits need only gym:read.
+  'billing:read',
+  'billing:manage',
 ] as const;
 
 export type Permission = (typeof PERMISSIONS)[number];
@@ -93,6 +97,7 @@ const ROLE_PERMISSIONS: Record<GymRole, readonly Permission[]> = {
     'payroll:manage',
     'notifications:manage',
     'reports:read',
+    'billing:read',
   ],
   // Front desk: registers members and sells plans (discounts capped), cannot cancel sales.
   RECEPTIONIST: [

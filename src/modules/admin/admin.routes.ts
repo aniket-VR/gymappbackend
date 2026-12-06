@@ -2,6 +2,7 @@ import { Router } from 'express';
 import { authenticate } from '../../middlewares/authenticate.js';
 import { requirePlatformRole } from '../../middlewares/requirePlatformRole.js';
 import { validate } from '../../middlewares/validate.js';
+import { adminBillingRouter } from '../billing/billing.admin.routes.js';
 import * as adminController from './admin.controller.js';
 import { gymParamsSchema, gymStatusBodySchema, listGymsQuerySchema } from './admin.validation.js';
 
@@ -16,3 +17,5 @@ adminRouter.patch(
   validate({ params: gymParamsSchema, body: gymStatusBodySchema }),
   adminController.setGymStatus,
 );
+// Platform subscriptions (Phase 12): tiers, gyms' trials, invoices, payments, requests.
+adminRouter.use(adminBillingRouter);

@@ -1,6 +1,8 @@
 import { withTenant } from '../../config/tenancy.js';
 import { canAccessBranch, type TenantContext } from '../../middlewares/requireGymPermission.js';
 import { ConflictError, ForbiddenError, NotFoundError } from '../../utils/errors.js';
+import { assertWithinLimit } from '../billing/billing.entitlement.js';
+import { countActiveBranches } from '../billing/billing.repository.js';
 import * as branchesRepository from './branches.repository.js';
 import { type BranchData, toBranchData } from './gyms.types.js';
 import type {
@@ -49,6 +51,9 @@ export async function createBranch(
   }
   const branch = await withTenant(tenant, async (db) => {
     if (await branchesRepository.findBranchByName(db, tenant.gymId, input.name)) throw nameTaken();
+    await assertWithinLimit(db, tenant.gymId, 'branches', () =>
+      countActiveBranches(db, tenant.gymId),
+    );
     const { addressLine2, phone, ...rest } = input;
     return branchesRepository.createBranch(db, {
       ...rest,
@@ -67,7 +72,14 @@ export async function updateBranch(
 ): Promise<BranchData> {
   if (!canAccessBranch(tenant, branchId)) throw branchNotFound();
   const branch = await withTenant(tenant, async (db) => {
-    if (!(await branchesRepository.findBranch(db, tenant.gymId, branchId))) throw branchNotFound();
+    const current = await branchesRepository.findBranch(db, tenant.gymId, branchId);
+    if (!current) throw branchNotFound();
+    // Re-opening a branch counts against the platform tier's branch limit again.
+    if (input.isActive === true && !current.isActive) {
+      await assertWithinLimit(db, tenant.gymId, 'branches', () =>
+        countActiveBranches(db, tenant.gymId),
+      );
+    }
     if (input.name) {
       const clash = await branchesRepository.findBranchByName(db, tenant.gymId, input.name);
       if (clash && clash.id !== branchId) throw nameTaken();

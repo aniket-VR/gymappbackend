@@ -3,6 +3,7 @@ import { authenticate } from '../../middlewares/authenticate.js';
 import { requireGymPermission } from '../../middlewares/requireGymPermission.js';
 import { validate } from '../../middlewares/validate.js';
 import { attendanceRouter } from '../attendance/attendance.routes.js';
+import { billingRouter } from '../billing/billing.routes.js';
 import { expenseCategoriesRouter, expensesRouter } from '../expenses/expenses.routes.js';
 import { membersRouter } from '../members/members.routes.js';
 import {
@@ -38,9 +39,10 @@ gymsRouter.get('/mine', gymsController.listMyGyms);
 
 // Gym-scoped: every route below names the permission it needs.
 gymsRouter.get('/:gymId', requireGymPermission('gym:read'), gymsController.getGym);
+// Allowed on a read-only gym too: the legal name and GSTIN go on the platform's invoices.
 gymsRouter.patch(
   '/:gymId',
-  requireGymPermission('gym:update'),
+  requireGymPermission('gym:update', { allowWhenReadOnly: true }),
   validate({ body: updateGymBodySchema }),
   gymsController.updateGym,
 );
@@ -66,3 +68,4 @@ gymsRouter.use('/:gymId/my-pay', myPayRouter);
 gymsRouter.use('/:gymId/notification-settings', notificationSettingsRouter);
 gymsRouter.use('/:gymId/notifications', gymNotificationsRouter);
 gymsRouter.use('/:gymId/reports', reportsRouter);
+gymsRouter.use('/:gymId/billing', billingRouter);

@@ -2,6 +2,7 @@ import { withTenant, withUserContext } from '../../config/tenancy.js';
 import { dateString, fromCalendarDate } from '../../utils/dates.js';
 import { BadRequestError, ForbiddenError, NotFoundError } from '../../utils/errors.js';
 import { type PaginationMeta, toSkipTake } from '../../utils/pagination.js';
+import { assertFeature, assertWritable, loadEntitlement } from '../billing/billing.entitlement.js';
 import { findGymById } from '../gyms/gyms.repository.js';
 import { lockMember } from '../members/members.repository.js';
 import { loadOpenBranch } from '../members/members.service.js';
@@ -33,6 +34,10 @@ export async function selfCheckIn(
   if (gym.status !== 'ACTIVE') throw new ForbiddenError('This gym is suspended', 'GYM_SUSPENDED');
 
   return withTenant({ gymId, userId }, async (db) => {
+    // The gym's platform subscription: not while read-only, and only on tiers with QR check-in.
+    const entitlement = await loadEntitlement(db, gymId);
+    assertWritable(entitlement);
+    assertFeature(entitlement, 'SELF_CHECK_IN');
     const own = await repository.findMemberOfUser(db, gymId, userId);
     if (!own) {
       throw new NotFoundError(

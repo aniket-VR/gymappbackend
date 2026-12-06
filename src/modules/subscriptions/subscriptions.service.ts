@@ -35,6 +35,8 @@ import {
   type SellSubscriptionBody,
   START_DATE_WINDOW,
 } from './subscriptions.validation.js';
+import { assertWithinLimit } from '../billing/billing.entitlement.js';
+import { countActiveMembers, isActiveMember } from '../billing/billing.repository.js';
 
 const subscriptionNotFound = () =>
   new NotFoundError('Subscription not found', 'SUBSCRIPTION_NOT_FOUND');
@@ -164,6 +166,13 @@ export async function sellSubscription(
       throw new ConflictError(
         `The member already has a subscription from ${clash.startDate} to ${clash.endDate}`,
         'SUBSCRIPTION_OVERLAP',
+      );
+    }
+
+    // A member without a current or upcoming plan becomes an active member: platform tier limit.
+    if (!(await isActiveMember(db, tenant.gymId, memberId, today))) {
+      await assertWithinLimit(db, tenant.gymId, 'activeMembers', () =>
+        countActiveMembers(db, tenant.gymId, today),
       );
     }
 

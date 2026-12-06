@@ -3,7 +3,7 @@
 Backend API for **GymConnect**, a multi-tenant gym management platform (modular monolith).
 Node.js · TypeScript (strict) · Express 5 · PostgreSQL · Prisma 7 · Zod · Pino · Swagger · Vitest.
 
-> **Status: Phase 11 (reports).** Authentication (Phase 2); gyms, branches,
+> **Status: Phase 12 (platform subscriptions).** Authentication (Phase 2); gyms, branches,
 > per-gym staff roles, central tenant authorization and PostgreSQL Row-Level Security (Phase 3);
 > staff HR profiles and a trainer directory (Phase 4); membership plans with GST (Phase 5);
 > members, subscriptions, freezes and the member app's "my memberships" (Phase 6a); PT packages,
@@ -13,7 +13,9 @@ Node.js · TypeScript (strict) · Express 5 · PostgreSQL · Prisma 7 · Zod · 
 > categories and a front-desk petty-cash limit, staff salaries and PT commission payouts (Phase 9);
 > notifications by email, push and in-app inbox, with reminders, digests and a queue (Phase 10);
 > owner/manager reports: dashboard, collections, profit and loss, GST, memberships and churn, plan
-> mix, attendance, inactive members and trainers, as JSON or CSV (Phase 11).
+> mix, attendance, inactive members and trainers, as JSON or CSV (Phase 11); what gyms pay
+> GymConnect: tiers with limits and features, free trial, GST invoices paid offline, grace and
+> read-only after a lapse (Phase 12).
 
 ## Requirements
 
@@ -459,6 +461,59 @@ curl -s "localhost:4000/api/v1/gyms/$GYM_ID/reports/memberships?from=2026-01-01&
 curl -s -OJ "localhost:4000/api/v1/gyms/$GYM_ID/reports/gst?from=2026-11-01&to=2026-11-30&format=csv" -H "Authorization: Bearer $TOKEN"
 ```
 
+## Platform subscriptions (what gyms pay GymConnect)
+
+Each gym is on a **tier** (`platform_plans`) with limits (active branches, active members = members
+with a current or upcoming subscription, active staff logins incl. owners; `null` = unlimited) and
+features (`REPORTS` besides the dashboard, `REPORT_EXPORT` CSV, `SELF_CHECK_IN` by QR,
+`PUSH_NOTIFICATIONS`). The migration seeds **Starter**, **Growth** and **Pro** with
+**placeholder prices**: edit them before charging anyone.
+
+- **Access is computed, never stored**, from the gym's free trial (`PLATFORM_TRIAL_DAYS`, on the
+  trial tier, Pro by default) and its **paid** invoices: `TRIAL`, `ACTIVE`, `GRACE` (access ended;
+  everything works for `PLATFORM_GRACE_DAYS`), then `READ_ONLY`. Overlapping paid periods: the
+  latest paid wins (an upgrade). Dates are days in `PLATFORM_TIMEZONE`.
+- **Read-only:** every gym-scoped write answers `402 SUBSCRIPTION_READ_ONLY`; reads and CSV exports
+  keep working; still allowed: asking for a tier, editing the gym (legal name, GSTIN), revoking
+  staff. Member self check-in stops; reminders and digests pause. Nothing is deleted.
+- **Limits** answer `403 PLAN_LIMIT_REACHED` with `details: [{ limit, max, current }]`; checked
+  under a per-gym lock (no overshoot under concurrency). A missing feature is
+  `403 FEATURE_NOT_IN_PLAN`; push is silently dropped (email and inbox still go out).
+- **Invoices** are issued by a platform admin (or the worker, for renewals
+  `PLATFORM_RENEWAL_NOTICE_DAYS` before paid access ends), numbered per financial year without gaps
+  (`GC/2026-27/00001`), GST-inclusive with the split stored; seller (`PLATFORM_LEGAL_NAME`,
+  `PLATFORM_GSTIN`) and buyer (gym legal name, GSTIN) are copied on. Payment is recorded in full by
+  the admin (offline); voiding a paid invoice removes its access.
+- **Owners** see status and usage, tiers, invoices; they ask for another tier (one open request;
+  a tier below current usage is refused) and the admin answers with an invoice or declines.
+  Owners get emails for invoices, payments, trial/access ending (7, 3, 1 days), grace and
+  read-only.
+- **Isolation:** billing tables are under RLS; a gym can only read its own trial and invoices
+  (no policy lets a gym write them). Admin routes and the worker use a separate platform context.
+
+| Who         | Endpoint                                                                    |
+| ----------- | --------------------------------------------------------------------------- |
+| all staff   | `GET /gyms/:gymId/billing` (status; usage for OWNER/MANAGER)                |
+| OWNER, MGR  | `GET /gyms/:gymId/billing/plans`, `/invoices[/:id]`, `/plan-requests`       |
+| OWNER       | `POST /gyms/:gymId/billing/plan-requests`, `POST .../:requestId/cancel`     |
+| SUPER_ADMIN | `GET/POST /admin/platform-plans`, `PATCH /admin/platform-plans/:planId`     |
+| SUPER_ADMIN | `GET/PATCH /admin/gyms/:gymId/billing` (trial end, grace days, with reason) |
+| SUPER_ADMIN | `POST /admin/gyms/:gymId/platform-invoices`, `GET /admin/platform-invoices` |
+| SUPER_ADMIN | `POST /admin/platform-invoices/:id/payment`, `POST .../:id/void`            |
+| SUPER_ADMIN | `GET /admin/platform-plan-requests`, `POST .../:requestId/decline`          |
+
+```bash
+# Owner: where do we stand, and ask for Growth, billed yearly
+curl -s "localhost:4000/api/v1/gyms/$GYM_ID/billing" -H "Authorization: Bearer $TOKEN"
+curl -s -X POST "localhost:4000/api/v1/gyms/$GYM_ID/billing/plan-requests" -H "Authorization: Bearer $TOKEN" \
+  -H 'Content-Type: application/json' -d "{\"planId\":\"$GROWTH_ID\",\"billingCycle\":\"YEARLY\"}"
+# Admin: invoice the request, then record the bank transfer
+curl -s -X POST "localhost:4000/api/v1/admin/gyms/$GYM_ID/platform-invoices" -H "Authorization: Bearer $ADMIN_TOKEN" \
+  -H 'Content-Type: application/json' -d "{\"planId\":\"$GROWTH_ID\",\"billingCycle\":\"YEARLY\",\"planRequestId\":\"$REQUEST_ID\"}"
+curl -s -X POST "localhost:4000/api/v1/admin/platform-invoices/$INVOICE_ID/payment" -H "Authorization: Bearer $ADMIN_TOKEN" \
+  -H 'Content-Type: application/json' -d '{"method":"BANK_TRANSFER","reference":"NEFT-42"}'
+```
+
 ## Authentication
 
 | Client                     | Access token (15 min)              | Refresh token (30 days, rotated on every use)                   |
@@ -536,10 +591,10 @@ prisma.config.ts        Prisma CLI config
 src/
   app.ts                builds the Express app (no listen) - used by server and tests
   server.ts             HTTP entrypoint, graceful shutdown
-  worker.ts             notification worker entrypoint (BullMQ): delivery, sweep, reminders
+  worker.ts             worker entrypoint (BullMQ): delivery, sweep, reminders, platform billing
   config/               env (Zod-validated), logger, database, cors, openapi, swagger
   config/tenancy.ts     withTenant / withUserContext / withSystemTenant / withWorkerContext /
-                        withReportTenant (read-only, statement timeout)
+                        withReportTenant (read-only, statement timeout) / withPlatformContext
   config/redis.ts       Redis connections for BullMQ
   middlewares/          requestLogger, notFound, errorHandler, validate, rateLimiter,
                         authenticate, requireGymPermission, requirePlatformRole
@@ -563,6 +618,8 @@ src/
     notifications/      outbox, templates, delivery and retries, reminders and digests, gym
                         settings and log, the inbox, preferences, push devices
     reports/            live report queries (SQL aggregates), period rules, CSV columns
+    billing/            platform subscriptions: tiers, entitlement (status, limits, features),
+                        invoices, tier requests, admin side, worker renewals and alerts
     admin/              platform-admin endpoints
     index.ts            mounts module routers under /api/v1
   integrations/         third-party adapters: mailer (SMTP), push (FCM HTTP v1); log fallbacks

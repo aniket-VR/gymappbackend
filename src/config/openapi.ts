@@ -2,6 +2,7 @@ import { OpenAPIRegistry, OpenApiGeneratorV31 } from '@asteasolutions/zod-to-ope
 import { registerAdminDocs } from '../modules/admin/admin.docs.js';
 import { registerAttendanceDocs } from '../modules/attendance/attendance.docs.js';
 import { registerAuthDocs } from '../modules/auth/auth.docs.js';
+import { registerBillingDocs } from '../modules/billing/billing.docs.js';
 import { registerExpensesDocs } from '../modules/expenses/expenses.docs.js';
 import { registerGymsDocs } from '../modules/gyms/gyms.docs.js';
 import { registerHealthDocs } from '../modules/health/health.docs.js';
@@ -16,7 +17,7 @@ import { registerStaffDocs } from '../modules/staff/staff.docs.js';
 import { registerSubscriptionsDocs } from '../modules/subscriptions/subscriptions.docs.js';
 import { registerTrainersDocs } from '../modules/trainers/trainers.docs.js';
 import { registerUsersDocs } from '../modules/users/users.docs.js';
-import { errorResponseSchema } from '../utils/openapi.js';
+import { errorResponseSchema, errorResponses } from '../utils/openapi.js';
 import { appInfo } from './app-info.js';
 
 /** Builds the OpenAPI document served by Swagger UI. Each module registers its own paths here. */
@@ -47,9 +48,10 @@ export function buildOpenApiDocument() {
   registerExpensesDocs(registry);
   registerNotificationsDocs(registry);
   registerReportsDocs(registry);
+  registerBillingDocs(registry);
   registerAdminDocs(registry);
 
-  return new OpenApiGeneratorV31(registry.definitions).generateDocument({
+  const document = new OpenApiGeneratorV31(registry.definitions).generateDocument({
     openapi: '3.1.0',
     info: {
       title: 'GymConnect API',
@@ -58,4 +60,25 @@ export function buildOpenApiDocument() {
     },
     servers: [{ url: '/' }],
   });
+  addReadOnlyResponses(document);
+  return document;
+}
+
+const WRITE_METHODS = ['post', 'put', 'patch', 'delete'] as const;
+const [readOnlyResponse] = Object.values(errorResponses(402));
+
+/**
+ * Every gym-scoped write can be refused with 402 once the gym's platform subscription has lapsed
+ * (requireGymPermission), so it is documented on all of them here rather than in each module.
+ */
+function addReadOnlyResponses(document: ReturnType<OpenApiGeneratorV31['generateDocument']>) {
+  for (const [path, item] of Object.entries(document.paths ?? {})) {
+    if (!path.startsWith('/api/v1/gyms/{gymId}')) continue;
+    for (const method of WRITE_METHODS) {
+      const operation = item[method];
+      if (operation?.responses && !operation.responses['402'] && readOnlyResponse) {
+        operation.responses['402'] = readOnlyResponse;
+      }
+    }
+  }
 }

@@ -11,6 +11,7 @@ import {
   fromCalendarDate,
   todayIn,
 } from '../../utils/dates.js';
+import { loadEntitlement, platformToday } from '../billing/billing.entitlement.js';
 import { monthOf, monthStart } from '../expenses/expenses.rules.js';
 import { listDues } from '../payments/payments.service.js';
 import { getPayroll } from '../payroll/payroll.service.js';
@@ -266,17 +267,21 @@ async function staffDigests(
 
 /** One gym's reminders and digests for the current hour. */
 export async function runGymReminders(gym: Gym, now: Date): Promise<void> {
-  const { settings, branches } = await withSystemTenant(gym.id, async (db) => ({
+  const { settings, branches, readOnly } = await withSystemTenant(gym.id, async (db) => ({
     settings: await loadSettings(db, gym.id),
     branches: await db.gymBranch.findMany({
       where: { gymId: gym.id, isActive: true },
       select: { id: true, timezone: true },
       orderBy: { createdAt: 'asc' },
     }),
+    // A read-only gym (platform subscription lapsed) sends no reminders or digests.
+    readOnly: (await loadEntitlement(db, gym.id, platformToday(now))).readOnly,
   }));
-  const open = branches.filter((b) =>
-    reminderWindowOpen(localHourIn(b.timezone, now), settings.reminderHour),
-  );
+  const open = readOnly
+    ? []
+    : branches.filter((b) =>
+        reminderWindowOpen(localHourIn(b.timezone, now), settings.reminderHour),
+      );
   for (const branch of open) {
     const today = todayIn(branch.timezone, now);
     const outbox = new Outbox();
