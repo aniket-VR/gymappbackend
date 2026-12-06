@@ -32,16 +32,15 @@ export async function listClients(
     ],
     AND: filter.search ? [searchCondition(filter.search)] : [],
   };
-  const [items, total] = await Promise.all([
-    db.member.findMany({
-      where,
-      include: clientInclude(db, gymId, staffId),
-      orderBy: [{ fullName: 'asc' }, { memberNumber: 'asc' }],
-      skip: filter.skip,
-      take: filter.take,
-    }),
-    db.member.count({ where }),
-  ]);
+  // One after the other: a transaction's connection runs one query at a time.
+  const items = await db.member.findMany({
+    where,
+    include: clientInclude(db, gymId, staffId),
+    orderBy: [{ fullName: 'asc' }, { memberNumber: 'asc' }],
+    skip: filter.skip,
+    take: filter.take,
+  });
+  const total = await db.member.count({ where });
   return { items, total };
 }
 

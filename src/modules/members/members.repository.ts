@@ -78,16 +78,15 @@ export async function listMembers(
   if (filter.homeBranchId) conditions.push({ homeBranchId: filter.homeBranchId });
   if (filter.visibleBranchIds) conditions.push({ homeBranchId: { in: filter.visibleBranchIds } });
   const where: Prisma.MemberWhereInput = { gymId, status: filter.status, AND: conditions };
-  const [items, total] = await Promise.all([
-    db.member.findMany({
-      where,
-      include: memberInclude(currentCutoff()),
-      orderBy: [{ fullName: 'asc' }, { memberNumber: 'asc' }],
-      skip: filter.skip,
-      take: filter.take,
-    }),
-    db.member.count({ where }),
-  ]);
+  // One after the other: a transaction's connection runs one query at a time.
+  const items = await db.member.findMany({
+    where,
+    include: memberInclude(currentCutoff()),
+    orderBy: [{ fullName: 'asc' }, { memberNumber: 'asc' }],
+    skip: filter.skip,
+    take: filter.take,
+  });
+  const total = await db.member.count({ where });
   return { items, total };
 }
 

@@ -21,3 +21,29 @@ export const healthDataSchema = z
 export const healthResponseSchema = z.object({ data: healthDataSchema }).openapi('HealthResponse');
 
 export type HealthData = z.infer<typeof healthDataSchema>;
+
+export const livenessResponseSchema = z
+  .object({ data: z.object({ status: z.literal('ok') }) })
+  .openapi('LivenessResponse');
+
+export const readinessDataSchema = z
+  .object({
+    status: z.enum(['ready', 'not_ready']),
+    checks: z.object({
+      database: z.enum(['up', 'down']),
+      migrations: z.enum(['applied', 'pending', 'unknown']).openapi({
+        description:
+          'pending: the database lacks a migration this build expects. unknown: not checked ' +
+          '(database down, or the build ships no migrations folder).',
+      }),
+      redis: z.enum(['up', 'down', 'not_configured']),
+      shuttingDown: z.boolean(),
+    }),
+  })
+  .openapi('ReadinessData');
+
+export const readinessResponseSchema = z
+  .object({ data: readinessDataSchema })
+  .openapi('ReadinessResponse');
+
+export type ReadinessData = z.infer<typeof readinessDataSchema>;

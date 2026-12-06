@@ -20,15 +20,14 @@ export async function listPtPackages(
   filter: { status: PlanStatus; skip: number; take: number },
 ) {
   const where = { gymId, status: filter.status };
-  const [items, total] = await Promise.all([
-    db.ptPackage.findMany({
-      where,
-      orderBy: [{ sortOrder: 'asc' }, { name: 'asc' }, { id: 'asc' }],
-      skip: filter.skip,
-      take: filter.take,
-    }),
-    db.ptPackage.count({ where }),
-  ]);
+  // One after the other: a transaction's connection runs one query at a time.
+  const items = await db.ptPackage.findMany({
+    where,
+    orderBy: [{ sortOrder: 'asc' }, { name: 'asc' }, { id: 'asc' }],
+    skip: filter.skip,
+    take: filter.take,
+  });
+  const total = await db.ptPackage.count({ where });
   return { items, total };
 }
 

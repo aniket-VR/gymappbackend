@@ -17,6 +17,7 @@ const production = {
   REDIS_URL: 'redis://:secret@redis.internal:6379',
   SMTP_HOST: 'smtp.example.com',
   EMAIL_FROM: 'Iron Temple <no-reply@example.com>',
+  TRUST_PROXY: '1',
 };
 
 describe('parseEnv', () => {
@@ -90,6 +91,41 @@ describe('parseEnv', () => {
     } catch (error) {
       expect((error as Error).message).not.toContain('short-secret-value');
     }
+  });
+
+  it('requires a trusted proxy count in production (the API runs behind Caddy)', () => {
+    expect(() => parseEnv({ ...production, TRUST_PROXY: '0' })).toThrow(/TRUST_PROXY/);
+    expect(parseEnv(production).TRUST_PROXY).toBe(1);
+    expect(parseEnv({ ...valid, TRUST_PROXY: '0' }).TRUST_PROXY).toBe(0);
+  });
+
+  it('treats empty values as unset (how Docker Compose passes optional settings)', () => {
+    const env = parseEnv({
+      ...production,
+      SMTP_USER: '',
+      SMTP_PASSWORD: '',
+      FCM_PROJECT_ID: '',
+      FCM_CLIENT_EMAIL: '',
+      FCM_PRIVATE_KEY: '',
+      PLATFORM_GSTIN: '',
+      SENTRY_DSN: '',
+      LOG_LEVEL: '',
+    });
+    expect(env).toMatchObject({ fcm: null, LOG_LEVEL: 'info' });
+    expect(env.SENTRY_DSN).toBeUndefined();
+    expect(env.SMTP_USER).toBeUndefined();
+    // A required value left empty is still missing.
+    expect(() => parseEnv({ ...production, SMTP_HOST: '' })).toThrow(/SMTP_HOST/);
+  });
+
+  it('accepts only an https Sentry DSN, and none at all by default', () => {
+    expect(parseEnv(valid).SENTRY_DSN).toBeUndefined();
+    expect(parseEnv({ ...valid, SENTRY_DSN: 'https://abc@o1.ingest.sentry.io/1' }).SENTRY_DSN).toBe(
+      'https://abc@o1.ingest.sentry.io/1',
+    );
+    expect(() => parseEnv({ ...valid, SENTRY_DSN: 'http://abc@sentry.local/1' })).toThrow(
+      /SENTRY_DSN/,
+    );
   });
 
   it('disables Swagger UI by default in production unless explicitly enabled', () => {

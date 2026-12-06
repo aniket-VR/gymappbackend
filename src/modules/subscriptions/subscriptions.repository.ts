@@ -31,15 +31,14 @@ export async function listMemberSubscriptions(
   page: { skip: number; take: number },
 ): Promise<{ items: SubscriptionWithDetails[]; total: number }> {
   const where = { gymId, memberId };
-  const [items, total] = await Promise.all([
-    db.memberSubscription.findMany({
-      where,
-      include: subscriptionInclude,
-      orderBy: [{ startDate: 'desc' }, { createdAt: 'desc' }],
-      ...page,
-    }),
-    db.memberSubscription.count({ where }),
-  ]);
+  // One after the other: a transaction's connection runs one query at a time.
+  const items = await db.memberSubscription.findMany({
+    where,
+    include: subscriptionInclude,
+    orderBy: [{ startDate: 'desc' }, { createdAt: 'desc' }],
+    ...page,
+  });
+  const total = await db.memberSubscription.count({ where });
   return { items, total };
 }
 

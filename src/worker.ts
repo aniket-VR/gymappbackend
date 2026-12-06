@@ -1,8 +1,10 @@
+import { writeFile } from 'node:fs/promises';
 import { Queue, Worker } from 'bullmq';
 import { checkDatabaseConnection, disconnectDatabase } from './config/database.js';
 import { env } from './config/env.js';
 import { logger } from './config/logger.js';
 import { createRedisConnection } from './config/redis.js';
+import { captureError, flushSentry, initSentry } from './config/sentry.js';
 import { isRowLevelSecurityEnforced } from './config/tenancy.js';
 import { runBillingJobs } from './modules/billing/billing.renewals.js';
 import { deliverOne, findDueDeliveries } from './modules/notifications/notifications.delivery.js';
@@ -22,6 +24,19 @@ import { runReminders } from './modules/notifications/notifications.reminders.js
 const SWEEP_EVERY_MS = 15_000;
 const SWEEP_BATCH = 500;
 const RESCHEDULE_EVERY_MS = 5 * 60_000;
+/** The heartbeat file's time is refreshed this often; Docker calls the worker unhealthy after 60 s. */
+const HEARTBEAT_EVERY_MS = 10_000;
+
+/** Writes the current time to WORKER_HEARTBEAT_FILE (best effort). */
+async function heartbeat(): Promise<void> {
+  try {
+    await writeFile(env.WORKER_HEARTBEAT_FILE, String(Date.now()));
+  } catch (err) {
+    logger.warn({ err }, 'Could not write the worker heartbeat file');
+  }
+}
+
+initSentry('worker');
 
 async function main(): Promise<void> {
   const connection = createRedisConnection('worker');
@@ -76,9 +91,23 @@ async function main(): Promise<void> {
   for (const worker of [delivery, scheduled]) {
     worker.on('failed', (job, err) => {
       logger.error({ err, job: job?.name, id: job?.id }, 'Notification job failed');
+      captureError(err, { job: job?.name, jobId: job?.id });
     });
-    worker.on('error', (err) => logger.error({ err }, 'Notification worker error'));
+    worker.on('error', (err) => {
+      logger.error({ err }, 'Notification worker error');
+      captureError(err, { kind: 'workerError' });
+    });
   }
+  // Only while both BullMQ workers run and Redis answers does the heartbeat move on.
+  const beat = async () => {
+    if (delivery.isRunning() && scheduled.isRunning() && (await connection.ping()) === 'PONG') {
+      await heartbeat();
+    }
+  };
+  await heartbeat();
+  const heartbeatTimer = setInterval(() => {
+    beat().catch((err: unknown) => logger.warn({ err }, 'Worker heartbeat check failed'));
+  }, HEARTBEAT_EVERY_MS);
   logger.info('Notification worker started');
 
   let stopping = false;
@@ -87,19 +116,36 @@ async function main(): Promise<void> {
     stopping = true;
     logger.info({ signal }, 'Notification worker stopping');
     clearInterval(reschedule);
+    clearInterval(heartbeatTimer);
     setTimeout(() => process.exit(1), 30_000).unref();
+    // close() waits for jobs in progress to finish (a delivery is never cut off midway).
     void Promise.allSettled([delivery.close(), scheduled.close(), schedule.close(), closeQueue()])
       .then(() => disconnectDatabase())
+      .then(() => flushSentry())
       .finally(() => {
         connection.disconnect();
-        process.exit(0);
+        process.exit(exitCode);
       });
   };
+  let exitCode = 0;
   process.on('SIGTERM', () => stop('SIGTERM'));
   process.on('SIGINT', () => stop('SIGINT'));
+  process.on('unhandledRejection', (reason) => {
+    logger.fatal({ err: reason }, 'Unhandled promise rejection in the worker');
+    captureError(reason, { kind: 'unhandledRejection' });
+    exitCode = 1;
+    stop('unhandledRejection');
+  });
+  process.on('uncaughtException', (error) => {
+    logger.fatal({ err: error }, 'Uncaught exception in the worker');
+    captureError(error, { kind: 'uncaughtException' });
+    exitCode = 1;
+    stop('uncaughtException');
+  });
 }
 
 main().catch((err: unknown) => {
   logger.fatal({ err }, 'Notification worker failed to start');
-  process.exit(1);
+  captureError(err, { kind: 'startup' });
+  void flushSentry().finally(() => process.exit(1));
 });

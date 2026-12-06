@@ -1,5 +1,10 @@
 import { afterAll, describe, expect, it } from 'vitest';
-import { checkDatabaseConnection, disconnectDatabase, prisma } from '../../src/config/database.js';
+import {
+  appliedMigrationNames,
+  checkDatabaseConnection,
+  disconnectDatabase,
+  prisma,
+} from '../../src/config/database.js';
 
 // Runs against a real PostgreSQL when TEST_DATABASE_URL points at a reachable database.
 // Otherwise the suite skips itself, unless REQUIRE_DB_TESTS=true (set this in CI so a missing
@@ -14,6 +19,17 @@ if (requireDb && !databaseReachable) {
 describe.skipIf(!databaseReachable)('database connectivity (real PostgreSQL)', () => {
   afterAll(async () => {
     await disconnectDatabase();
+  });
+
+  it('the API role reads the migration history but cannot change it', async () => {
+    const applied = await appliedMigrationNames();
+    expect(applied).toContain('20261218000000_harden_migration_history');
+    await expect(
+      prisma.$executeRaw`UPDATE _prisma_migrations SET migration_name = migration_name`,
+    ).rejects.toThrow(/permission denied/);
+    await expect(prisma.$executeRaw`DELETE FROM _prisma_migrations`).rejects.toThrow(
+      /permission denied/,
+    );
   });
 
   it('checkDatabaseConnection() resolves true', async () => {

@@ -130,6 +130,13 @@ const envSchema = z
       .default('GC'),
     PLATFORM_LEGAL_NAME: z.string().trim().min(2).max(200).default('GymConnect'),
     PLATFORM_GSTIN: z.string().refine(isValidGstin, 'must be a valid GSTIN').optional(),
+
+    // --- Operations (Phase 14) ---
+    // Optional error tracking. Without a DSN nothing is sent anywhere.
+    SENTRY_DSN: z.url({ protocol: /^https$/, error: 'must be an https:// Sentry DSN' }).optional(),
+    SENTRY_ENVIRONMENT: z.string().trim().min(1).max(64).optional(),
+    // The worker touches this file every few seconds; its Docker healthcheck reads the time.
+    WORKER_HEARTBEAT_FILE: z.string().min(1).default('/tmp/gymconnect-worker-heartbeat'),
   })
   .superRefine((env, ctx) => {
     if ([env.JWT_ACCESS_SECRET, env.JWT_REFRESH_SECRET].includes(env.CHECK_IN_CODE_SECRET)) {
@@ -175,6 +182,15 @@ const envSchema = z
         'CHECK_IN_CODE_SECRET',
         'DATABASE_URL',
       ] as const;
+      // Behind Caddy (or any proxy) the client address comes from X-Forwarded-For; with 0 every
+      // request would share the proxy's address, and one client could exhaust the rate limits.
+      if (env.TRUST_PROXY < 1) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['TRUST_PROXY'],
+          message: 'must be at least 1 in production (the number of proxies in front of the API)',
+        });
+      }
       for (const key of ['REDIS_URL', 'SMTP_HOST'] as const) {
         if (!env[key]) {
           ctx.addIssue({ code: 'custom', path: [key], message: 'is required in production' });
@@ -230,7 +246,9 @@ export type Env = z.infer<typeof envSchema>;
 
 /** Validates a raw environment object. Throws a readable error when it is invalid. */
 export function parseEnv(source: NodeJS.ProcessEnv): Env {
-  const result = envSchema.safeParse(source);
+  // An empty value means "not set" (Docker Compose passes `${OPTIONAL:-}` as an empty string).
+  const defined = Object.fromEntries(Object.entries(source).filter(([, value]) => value !== ''));
+  const result = envSchema.safeParse(defined);
   if (!result.success) {
     const details = result.error.issues
       .map((issue) => `  - ${issue.path.join('.') || '(root)'}: ${issue.message}`)

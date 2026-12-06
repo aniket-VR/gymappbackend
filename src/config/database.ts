@@ -42,3 +42,14 @@ export async function checkDatabaseConnection(): Promise<boolean> {
 export async function disconnectDatabase(): Promise<void> {
   await prisma.$disconnect();
 }
+
+/**
+ * Names of the migrations recorded as applied (finished, not rolled back). The API role may read
+ * `_prisma_migrations` but not change it.
+ */
+export async function appliedMigrationNames(): Promise<string[]> {
+  const rows = await prisma.$queryRaw<{ name: string }[]>`
+    SELECT migration_name AS name FROM _prisma_migrations
+    WHERE finished_at IS NOT NULL AND rolled_back_at IS NULL`;
+  return rows.map((row) => row.name);
+}

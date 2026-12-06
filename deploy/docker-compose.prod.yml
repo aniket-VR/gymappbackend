@@ -1,0 +1,245 @@
+# GymConnect production stack for one Linux server. See README > Deployment.
+#
+#   cd deploy && cp env.production.example .env   # then fill it in (chmod 600 .env)
+#   docker compose -f docker-compose.prod.yml up -d --build
+#
+# Only Caddy is reachable from outside (80/443). PostgreSQL and Redis sit on an internal network
+# with no published ports. Each service gets only the secrets it needs: the API and worker never
+# see the database owner or superuser passwords.
+
+name: gymconnect
+
+x-app-env: &app-env
+  NODE_ENV: production
+  LOG_LEVEL: ${LOG_LEVEL:-info}
+  # One proxy (Caddy) in front of the API.
+  TRUST_PROXY: '1'
+  DATABASE_URL: postgresql://${DB_APP_USER:?}:${DB_APP_PASSWORD:?}@postgres:5432/${POSTGRES_DB:-gymconnect}
+  REDIS_URL: redis://:${REDIS_PASSWORD:?}@redis:6379
+  JWT_ACCESS_SECRET: ${JWT_ACCESS_SECRET:?}
+  JWT_REFRESH_SECRET: ${JWT_REFRESH_SECRET:?}
+  CHECK_IN_CODE_SECRET: ${CHECK_IN_CODE_SECRET:?}
+  FRONTEND_ORIGINS: ${FRONTEND_ORIGINS:?}
+  APP_WEB_URL: ${APP_WEB_URL:?}
+  API_DOCS_ENABLED: ${API_DOCS_ENABLED:-false}
+  RATE_LIMIT_WINDOW_MS: ${RATE_LIMIT_WINDOW_MS:-900000}
+  RATE_LIMIT_MAX: ${RATE_LIMIT_MAX:-300}
+  AUTH_RATE_LIMIT_MAX: ${AUTH_RATE_LIMIT_MAX:-20}
+  EMAIL_RATE_LIMIT_MAX: ${EMAIL_RATE_LIMIT_MAX:-5}
+  DISCOVERY_RATE_LIMIT_MAX: ${DISCOVERY_RATE_LIMIT_MAX:-300}
+  ENQUIRY_RATE_LIMIT_MAX: ${ENQUIRY_RATE_LIMIT_MAX:-10}
+  SMTP_HOST: ${SMTP_HOST:?}
+  SMTP_PORT: ${SMTP_PORT:-587}
+  SMTP_SECURE: ${SMTP_SECURE:-false}
+  SMTP_USER: ${SMTP_USER:-}
+  SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+  EMAIL_FROM: ${EMAIL_FROM:?}
+  FCM_PROJECT_ID: ${FCM_PROJECT_ID:-}
+  FCM_CLIENT_EMAIL: ${FCM_CLIENT_EMAIL:-}
+  FCM_PRIVATE_KEY: ${FCM_PRIVATE_KEY:-}
+  PLATFORM_TIMEZONE: ${PLATFORM_TIMEZONE:-Asia/Kolkata}
+  PLATFORM_TRIAL_DAYS: ${PLATFORM_TRIAL_DAYS:-14}
+  PLATFORM_GRACE_DAYS: ${PLATFORM_GRACE_DAYS:-7}
+  PLATFORM_RENEWAL_NOTICE_DAYS: ${PLATFORM_RENEWAL_NOTICE_DAYS:-7}
+  PLATFORM_INVOICE_PREFIX: ${PLATFORM_INVOICE_PREFIX:-GC}
+  PLATFORM_LEGAL_NAME: ${PLATFORM_LEGAL_NAME:-GymConnect}
+  PLATFORM_GSTIN: ${PLATFORM_GSTIN:-}
+  SENTRY_DSN: ${SENTRY_DSN:-}
+  SENTRY_ENVIRONMENT: ${SENTRY_ENVIRONMENT:-production}
+
+# Containers that run our code: no root, no extra privileges, read-only file system.
+x-hardened: &hardened
+  init: true
+  read_only: true
+  tmpfs: [/tmp]
+  security_opt: ['no-new-privileges:true']
+  cap_drop: [ALL]
+  restart: unless-stopped
+  logging:
+    driver: json-file
+    options: { max-size: '20m', max-file: '5' }
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      # Superuser: first-start setup and backups only. The app never uses it.
+      POSTGRES_USER: ${POSTGRES_SUPERUSER:?}
+      POSTGRES_PASSWORD: ${POSTGRES_SUPERUSER_PASSWORD:?}
+      POSTGRES_DB: ${POSTGRES_DB:-gymconnect}
+      # Read by postgres/init/01-owner-role.sh (first start only).
+      DB_OWNER_PASSWORD: ${DB_OWNER_PASSWORD:?}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./postgres/init:/docker-entrypoint-initdb.d:ro
+    networks: [backend]
+    shm_size: 256mb
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U "$${POSTGRES_USER}" -d "$${POSTGRES_DB}"']
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    logging:
+      driver: json-file
+      options: { max-size: '20m', max-file: '5' }
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    # AOF: queued notifications survive a restart. noeviction: BullMQ must never lose keys.
+    command:
+      - sh
+      - -c
+      - exec redis-server --appendonly yes --maxmemory-policy noeviction --requirepass "$$REDIS_PASSWORD"
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?}
+    volumes:
+      - redisdata:/data
+    networks: [backend]
+    healthcheck:
+      test: ['CMD-SHELL', 'redis-cli -a "$$REDIS_PASSWORD" --no-auth-warning ping | grep -q PONG']
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    logging:
+      driver: json-file
+      options: { max-size: '20m', max-file: '5' }
+
+  # One-shot: applies migrations as the owner role, then creates/updates the API's login role.
+  migrate:
+    build: { context: .., target: migrate }
+    image: gymconnect-migrate:${IMAGE_TAG:-latest}
+    restart: 'no'
+    environment:
+      MIGRATION_DATABASE_URL: postgresql://gymconnect_owner:${DB_OWNER_PASSWORD:?}@postgres:5432/${POSTGRES_DB:-gymconnect}
+      DATABASE_URL: postgresql://${DB_APP_USER:?}:${DB_APP_PASSWORD:?}@postgres:5432/${POSTGRES_DB:-gymconnect}
+    depends_on:
+      postgres: { condition: service_healthy }
+    networks: [backend]
+    security_opt: ['no-new-privileges:true']
+    cap_drop: [ALL]
+
+  # On demand only (never started by `up`): creates or promotes a platform administrator.
+  #   docker compose -f docker-compose.prod.yml run --rm admin --email you@example.com --name "You"
+  admin:
+    image: gymconnect-migrate:${IMAGE_TAG:-latest}
+    profiles: [tools]
+    restart: 'no'
+    entrypoint: ['npx', 'tsx', 'scripts/create-admin.ts']
+    environment:
+      <<: *app-env
+    depends_on:
+      postgres: { condition: service_healthy }
+    networks: [backend]
+    security_opt: ['no-new-privileges:true']
+    cap_drop: [ALL]
+
+  api:
+    <<: *hardened
+    build: { context: .., target: runtime }
+    image: gymconnect-api:${IMAGE_TAG:-latest}
+    environment:
+      <<: *app-env
+      PORT: '4000'
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+      postgres: { condition: service_healthy }
+      redis: { condition: service_healthy }
+    # backend: database and Redis. frontend: Caddy, and outbound internet (Sentry).
+    networks: [backend, frontend]
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - "fetch('http://127.0.0.1:4000/api/v1/health/ready').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"
+      interval: 15s
+      timeout: 5s
+      start_period: 20s
+      retries: 3
+    stop_grace_period: 15s
+
+  worker:
+    <<: *hardened
+    image: gymconnect-api:${IMAGE_TAG:-latest}
+    command: ['node', 'dist/worker.js']
+    environment:
+      <<: *app-env
+      WORKER_HEARTBEAT_FILE: /tmp/worker-heartbeat
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+      api: { condition: service_started }
+      redis: { condition: service_healthy }
+    # frontend only for outbound mail, push and Sentry; the worker listens on no port.
+    networks: [backend, frontend]
+    healthcheck:
+      # Unhealthy when the heartbeat is older than 60 s (workers stopped or Redis gone).
+      test:
+        - CMD
+        - node
+        - -e
+        - "const t=Number(require('fs').readFileSync('/tmp/worker-heartbeat','utf8'));process.exit(Date.now()-t<60000?0:1)"
+      interval: 30s
+      timeout: 5s
+      start_period: 30s
+      retries: 2
+    # BullMQ finishes the jobs in progress before exiting.
+    stop_grace_period: 35s
+
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    ports:
+      - '${HTTP_PORT:-80}:80'
+      - '${HTTPS_PORT:-443}:443'
+      - '${HTTPS_PORT:-443}:443/udp'
+    environment:
+      API_DOMAIN: ${API_DOMAIN:?}
+      ACME_EMAIL: ${ACME_EMAIL:?}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      api: { condition: service_healthy }
+    networks: [frontend]
+    logging:
+      driver: json-file
+      options: { max-size: '20m', max-file: '5' }
+
+  # Daily pg_dump (custom format) into ./backups, kept BACKUP_RETENTION_DAYS days.
+  backup:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    entrypoint: ['/bin/sh', '/scripts/backup.sh']
+    environment:
+      PGHOST: postgres
+      PGDATABASE: ${POSTGRES_DB:-gymconnect}
+      # Superuser: tables FORCE Row-Level Security, so even their owner would dump them empty.
+      PGUSER: ${POSTGRES_SUPERUSER:?}
+      PGPASSWORD: ${POSTGRES_SUPERUSER_PASSWORD:?}
+      BACKUP_HOUR: ${BACKUP_HOUR:-2}
+      BACKUP_RETENTION_DAYS: ${BACKUP_RETENTION_DAYS:-14}
+      TZ: ${BACKUP_TIMEZONE:-Asia/Kolkata}
+    volumes:
+      - ./backup:/scripts:ro
+      - ${BACKUP_DIR:-./backups}:/backups
+    depends_on:
+      postgres: { condition: service_healthy }
+    networks: [backend]
+    logging:
+      driver: json-file
+      options: { max-size: '10m', max-file: '3' }
+
+networks:
+  # No route to the outside world: database and Redis traffic only.
+  backend:
+    internal: true
+  frontend: {}
+
+volumes:
+  pgdata:
+  redisdata:
+  caddy_data:
+  caddy_config:

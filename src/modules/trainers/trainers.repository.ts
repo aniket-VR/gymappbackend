@@ -49,16 +49,15 @@ export async function listTrainers(
     ...(filter.specialization ? { specializations: { has: filter.specialization } } : {}),
     AND: branchConditions,
   };
-  const [items, total] = await Promise.all([
-    db.trainerProfile.findMany({
-      where,
-      include: trainerWithDetails,
-      orderBy: [{ staff: { user: { fullName: 'asc' } } }, { staffId: 'asc' }],
-      skip: filter.skip,
-      take: filter.take,
-    }),
-    db.trainerProfile.count({ where }),
-  ]);
+  // One after the other: a transaction's connection runs one query at a time.
+  const items = await db.trainerProfile.findMany({
+    where,
+    include: trainerWithDetails,
+    orderBy: [{ staff: { user: { fullName: 'asc' } } }, { staffId: 'asc' }],
+    skip: filter.skip,
+    take: filter.take,
+  });
+  const total = await db.trainerProfile.count({ where });
   return { items, total };
 }
 

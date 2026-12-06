@@ -3,7 +3,7 @@
 Backend API for **GymConnect**, a multi-tenant gym management platform (modular monolith).
 Node.js · TypeScript (strict) · Express 5 · PostgreSQL · Prisma 7 · Zod · Pino · Swagger · Vitest.
 
-> **Status: Phase 13 (gym discovery and leads).** Authentication (Phase 2); gyms, branches,
+> **Status: Phase 14 (production hardening and deployment), the last phase.** Authentication (Phase 2); gyms, branches,
 > per-gym staff roles, central tenant authorization and PostgreSQL Row-Level Security (Phase 3);
 > staff HR profiles and a trainer directory (Phase 4); membership plans with GST (Phase 5);
 > members, subscriptions, freezes and the member app's "my memberships" (Phase 6a); PT packages,
@@ -16,7 +16,10 @@ Node.js · TypeScript (strict) · Express 5 · PostgreSQL · Prisma 7 · Zod · 
 > mix, attendance, inactive members and trainers, as JSON or CSV (Phase 11); what gyms pay
 > GymConnect: tiers with limits and features, free trial, GST invoices paid offline, grace and
 > read-only after a lapse (Phase 12); public gym discovery (search by text, city, distance and
-> filters on opt-in branch listings), enquiries and trial requests, and a leads inbox (Phase 13).
+> filters on opt-in branch listings), enquiries and trial requests, and a leads inbox (Phase 13);
+> Docker images, a one-server Compose stack behind Caddy (HTTPS), liveness/readiness probes,
+> Redis-backed rate limits, daily verified backups with a tested restore, optional Sentry error
+> tracking, and a GitHub Actions pipeline (Phase 14).
 
 ## Requirements
 
@@ -613,6 +616,149 @@ curl -s -b jar -c jar -X POST localhost:4000/api/v1/auth/refresh -H 'Origin: htt
 
 All endpoints, request bodies and error codes are documented in Swagger at `/api-docs`.
 
+## Deployment (one server, Docker Compose)
+
+Everything runs on one Linux server (2 vCPU / 4 GB is plenty to start) from
+`deploy/docker-compose.prod.yml`:
+
+| Service    | What it does                                                                         |
+| ---------- | ------------------------------------------------------------------------------------ |
+| `caddy`    | The only public entry (80/443): automatic Let's Encrypt HTTPS, HSTS, gzip/zstd       |
+| `api`      | The REST API (`dist/server.js`), read-only filesystem, non-root, no capabilities     |
+| `worker`   | Notifications and platform billing (`dist/worker.js`), same image                    |
+| `migrate`  | One-shot: `prisma migrate deploy` as `gymconnect_owner`, then creates the API role   |
+| `postgres` | PostgreSQL 17, internal network only                                                 |
+| `redis`    | Queue and shared rate-limit counters (append-only file, `noeviction`), internal only |
+| `backup`   | Daily `pg_dump`, verified, pruned after `BACKUP_RETENTION_DAYS`                      |
+| `admin`    | On demand only: creates a platform administrator                                     |
+
+PostgreSQL and Redis sit on an `internal` network with no published ports. The API and worker get
+only the restricted `gymconnect_api` login (Row-Level Security applies); the owner password goes
+only to `migrate`, the superuser password only to `postgres` and `backup`.
+
+### First deployment
+
+1. Server: install Docker Engine with the Compose plugin; open ports 80 and 443 (and SSH) in the
+   firewall, nothing else.
+2. DNS: point an A/AAAA record for `API_DOMAIN` (e.g. `api.example.com`) at the server. Caddy needs
+   it to obtain the certificate on first start.
+3. Configure (all secrets: `openssl rand -hex 32`, each one different):
+
+   ```bash
+   git clone <repo> gymconnect && cd gymconnect/deploy
+   cp env.production.example .env && chmod 600 .env
+   nano .env
+   ```
+
+4. Start:
+
+   ```bash
+   docker compose -f docker-compose.prod.yml up -d --build
+   docker compose -f docker-compose.prod.yml ps        # all healthy, migrate "Exited (0)"
+   curl https://api.example.com/api/v1/health/ready
+   ```
+
+   On the very first start PostgreSQL runs `deploy/postgres/init/` (creates `gymconnect_owner` and
+   hands it the database); `migrate` then applies every migration and creates `DB_APP_USER`. The
+   `api` starts only after `migrate` succeeded, and the `worker` after it.
+
+5. Create the platform administrator (prompts for the password):
+
+   ```bash
+   docker compose -f docker-compose.prod.yml run --rm admin --email you@example.com --name "Your Name"
+   ```
+
+### Updates
+
+```bash
+cd gymconnect && git pull
+cd deploy && IMAGE_TAG=$(git rev-parse --short HEAD) docker compose -f docker-compose.prod.yml up -d --build
+```
+
+`migrate` runs again first (it does nothing when there is nothing new). Old images stay tagged, so
+going back is `IMAGE_TAG=<old tag> docker compose ... up -d`. Migrations only move forward: an old
+image on a newer schema is still ready (it checks only for the migrations it ships), but write new
+migrations so the previous release keeps working (add, then remove in a later release).
+
+Logs: `docker compose -f docker-compose.prod.yml logs -f api worker` (JSON, rotated at 5 × 20 MB).
+
+### Health probes
+
+| Endpoint                   | Meaning                                                                   |
+| -------------------------- | ------------------------------------------------------------------------- |
+| `GET /api/v1/health/live`  | 200 while the process answers; checks nothing else (Docker `HEALTHCHECK`) |
+| `GET /api/v1/health/ready` | 200 when the API can serve: see below; 503 otherwise                      |
+| `GET /api/v1/health`       | Summary for humans and uptime monitors (database up/down, version)        |
+
+Ready means: PostgreSQL answers, every migration this build ships is applied, Redis answers (when
+configured), and the server is not shutting down. None of them is rate limited or cached.
+
+On `SIGTERM` the API fails readiness, stops accepting connections, finishes requests in flight,
+then closes Redis, the queue and the database. The worker finishes jobs in progress (35 s grace)
+and writes a heartbeat file every 10 s while its queues and Redis work; its healthcheck turns
+unhealthy when the heartbeat is older than 60 s.
+
+### Backups
+
+The `backup` service dumps the database once a day after `BACKUP_HOUR` (`BACKUP_TIMEZONE`) into
+`deploy/backups/` (`gymconnect-YYYYMMDD-HHMMSS.dump`, mode 600). Each dump is written under a
+temporary name and checked with `pg_restore --list` before it counts. It connects as the superuser
+because the tables `FORCE` Row-Level Security: any other role would dump them empty.
+
+```bash
+# A dump right now (e.g. before an upgrade)
+docker compose -f docker-compose.prod.yml run --rm --entrypoint /bin/sh backup /scripts/backup.sh --once
+```
+
+**Copy the backups off the server** (another provider or object storage), e.g. nightly
+`rclone copy deploy/backups remote:gymconnect-backups` or `rsync` from another machine. A backup
+on the same disk does not survive the loss of the server.
+
+### Restore
+
+Test a dump without touching the live database (restores into a new `gymconnect_restore_<time>`
+database and prints migrations, tables with forced RLS, users and gyms):
+
+```bash
+docker compose -f docker-compose.prod.yml run --rm --entrypoint /bin/sh backup \
+  /scripts/restore.sh /backups/gymconnect-20261206-020000.dump
+# then drop it: ... run --rm --entrypoint dropdb backup gymconnect_restore_<time>
+```
+
+Recover on a new server: steps 1 to 3 of the first deployment (same `.env`, or new passwords), put
+the dump in `deploy/backups/`, then **before** starting the API:
+
+```bash
+docker compose -f docker-compose.prod.yml up -d postgres            # creates an empty database
+docker compose -f docker-compose.prod.yml run --rm --entrypoint /bin/sh backup -c \
+  'dropdb "$PGDATABASE" && /scripts/restore.sh /backups/<file>.dump "$PGDATABASE"'
+docker compose -f docker-compose.prod.yml up -d --build              # migrate, api, worker, caddy
+```
+
+Roles are not part of a dump: the init script recreates `gymconnect_owner`, `restore.sh` recreates
+the `gymconnect_app` group, and `migrate` recreates the API login with the password in `.env`.
+Passwords of GymConnect users are in the dump, so everyone signs in as before.
+
+### Error tracking (optional)
+
+Set `SENTRY_DSN` (https only) and `SENTRY_ENVIRONMENT`. Only unexpected errors are sent: 500s from
+the API (with request id, method and route pattern) and failed worker jobs. Request bodies,
+headers, cookies, query strings, IP addresses, users and console output are never sent, and no
+performance tracing is collected. Without `SENTRY_DSN` nothing is sent anywhere.
+
+### Continuous integration
+
+`.github/workflows/ci.yml` runs on every pull request and every push to `main`:
+
+- **check**: typecheck, lint, format check, the whole test suite against a real PostgreSQL 17
+  (passwords generated per run, `REQUIRE_DB_TESTS=true`), a check that `schema.prisma` matches the
+  migrations, and `npm audit` (high and above fails).
+- **image**: builds both Docker targets, scans the runtime image with Trivy (fixable HIGH/CRITICAL
+  fails), and
+  smoke-tests the runtime image (liveness 200, readiness 503 without a database, clean stop).
+
+Deployment itself stays manual (`git pull` + `up -d --build` on the server).
+
 ## Scripts
 
 | Command                           | Purpose                                             |
@@ -659,12 +805,14 @@ src/
   config/tenancy.ts     withTenant / withUserContext / withSystemTenant / withWorkerContext /
                         withReportTenant (read-only, statement timeout) / withPlatformContext /
                         withPublicContext (anonymous discovery: read-only, published listings)
-  config/redis.ts       Redis connections for BullMQ
+  config/redis.ts       Redis connections: BullMQ, and a shared one for rate limits and probes
+  config/rate-limit-store.ts  Redis store per rate limiter (own key prefix), shared by instances
+  config/sentry.ts      optional error tracking with scrubbing (no bodies, queries, IPs, users)
   middlewares/          requestLogger, notFound, errorHandler, validate, rateLimiter,
                         authenticate, requireGymPermission, requirePlatformRole
   modules/              one folder per business module (routes, controller, service,
                         repository*, validation, types)  *only where useful
-    health/
+    health/             /health, /health/live, /health/ready (migrations, Redis, draining)
     auth/               register, login, refresh, logout, passwords, email verification
     users/              /users/me
     roles/              role → permission map, GET /roles
@@ -695,6 +843,10 @@ src/
                         dates (calendar dates, time zones, plan end dates), paid-at (backdating),
                         csv (formula-injection-safe export)
 scripts/                create-admin.ts, create-app-db-user.ts
+Dockerfile              multi-stage: migrate image (migrations, admin tool) and runtime image
+deploy/                 docker-compose.prod.yml, Caddyfile, env.production.example,
+                        postgres/init/ (owner role), backup/ (backup.sh, restore.sh)
+.github/workflows/      ci.yml (checks, tests on PostgreSQL, image build, scan, smoke test)
   types/                shared API response types
   generated/            Prisma client (git-ignored, created by `prisma generate`)
 tests/                  unit/, integration/, setup/ (test DB guard, auth helpers), helpers.ts
@@ -714,6 +866,12 @@ tests/                  unit/, integration/, setup/ (test DB guard, auth helpers
 - Every new tenant table: `gym_id` column, composite FKs to `(gym_id, id)` of its parents, and in
   its migration `ENABLE` + `FORCE ROW LEVEL SECURITY` with a `tenant_isolation` policy. Add its
   endpoints to `tests/integration/tenant-isolation.test.ts`.
+- Rate limiters: `createRateLimiter('<unique name>', { ... })`. The name is the Redis key prefix,
+  so two limiters never share counters.
+- Inside a transaction (`withTenant` and friends) run queries one after the other, never with
+  `Promise.all`: a transaction has one connection.
+- A new migration is picked up by `/health/ready` automatically (folder name under
+  `prisma/migrations/`); the API role may only read `_prisma_migrations`.
 
 ## Troubleshooting
 
@@ -721,5 +879,13 @@ tests/                  unit/, integration/, setup/ (test DB guard, auth helpers
 - **`Database is not reachable`**: PostgreSQL is not running, or `DATABASE_URL` is wrong.
   `/api/v1/health` returns 503 until it is fixed.
 - **Port in use**: change `PORT` in `.env`, or find the process with `lsof -i :4000`.
-- **Production**: `API_DOCS_ENABLED` defaults to `false`; set `TRUST_PROXY` to the number of reverse
-  proxies in front of the app, otherwise rate limiting sees the proxy's IP for every client.
+- **Production**: `API_DOCS_ENABLED` defaults to `false`; `TRUST_PROXY` must be the number of
+  reverse proxies in front of the app (at least 1; the Compose stack sets it), otherwise rate
+  limiting sees the proxy's IP for every client.
+- **`api` stays "starting" / readiness 503**: `curl` the `/api/v1/health/ready` body inside the
+  container (`docker compose ... exec api node -e "fetch('http://127.0.0.1:4000/api/v1/health/ready').then(r=>r.text()).then(console.log)"`):
+  `migrations: "pending"` means `migrate` failed (`docker compose ... logs migrate`).
+- **Certificate not issued**: DNS for `API_DOMAIN` must point at the server and ports 80/443 be
+  open; see `docker compose ... logs caddy`.
+- **Rate limits during a Redis outage**: limiters let requests through (fail open) and log a
+  warning, so an outage does not lock everyone out; the API reports not ready meanwhile.

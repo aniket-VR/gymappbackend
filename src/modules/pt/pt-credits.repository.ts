@@ -44,15 +44,14 @@ export async function listCredits(
   where: Prisma.PtCreditWhereInput & { gymId: string },
   page: { skip: number; take: number },
 ): Promise<{ items: CreditWithDetails[]; total: number }> {
-  const [items, total] = await Promise.all([
-    db.ptCredit.findMany({
-      where,
-      include: creditInclude,
-      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
-      ...page,
-    }),
-    db.ptCredit.count({ where }),
-  ]);
+  // One after the other: a transaction's connection runs one query at a time.
+  const items = await db.ptCredit.findMany({
+    where,
+    include: creditInclude,
+    orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+    ...page,
+  });
+  const total = await db.ptCredit.count({ where });
   return { items, total };
 }
 

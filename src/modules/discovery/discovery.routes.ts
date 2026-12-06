@@ -31,7 +31,7 @@ const noStore: RequestHandler = (_req, res, next) => {
  */
 export const discoveryRouter = Router();
 
-discoveryRouter.use(createRateLimiter({ limit: env.DISCOVERY_RATE_LIMIT_MAX }));
+discoveryRouter.use(createRateLimiter('discovery', { limit: env.DISCOVERY_RATE_LIMIT_MAX }));
 
 discoveryRouter.get(
   '/listings',
@@ -55,7 +55,7 @@ discoveryRouter.post(
   '/listings/:slug/enquiries',
   noStore,
   authenticate,
-  createRateLimiter({
+  createRateLimiter('enquiry', {
     windowMs: 60 * 60 * 1000,
     limit: env.ENQUIRY_RATE_LIMIT_MAX,
     // Per account, not per IP: behind authenticate, so the user id is always known.

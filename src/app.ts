@@ -40,7 +40,7 @@ export function createApp(): Express {
   }
 
   // 5. Rate limit BEFORE parsing bodies, so abusive requests are cheap to reject.
-  app.use('/api', createRateLimiter({ skip: (req) => req.path === '/v1/health' }));
+  app.use('/api', createRateLimiter('api', { skip: (req) => req.path.startsWith('/v1/health') }));
 
   // 6. Body parsing. Strict mode accepts only objects and arrays; the limit caps memory use.
   app.use(express.json({ limit: '1mb' }));

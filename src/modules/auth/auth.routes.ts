@@ -16,13 +16,13 @@ import {
 
 // Counts only FAILED requests per IP, so a busy gym front desk sharing one IP is not blocked by
 // successful logins, while password guessing is slowed to a crawl.
-const failedAttemptLimiter = createRateLimiter({
+const failedAttemptLimiter = createRateLimiter('auth-failed', {
   limit: env.AUTH_RATE_LIMIT_MAX,
   skipSuccessfulRequests: true,
 });
 
 // Counts EVERY request, because these endpoints always succeed and each one sends an email.
-const emailLimiter = createRateLimiter({ limit: env.EMAIL_RATE_LIMIT_MAX });
+const emailLimiter = createRateLimiter('auth-email', { limit: env.EMAIL_RATE_LIMIT_MAX });
 
 export const authRouter = Router();
 

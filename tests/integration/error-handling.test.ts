@@ -143,7 +143,7 @@ describe('rate limiting', () => {
           res.json({ ok: true });
         });
       },
-      createRateLimiter({ limit: 2, windowMs: 60_000 }),
+      createRateLimiter('test', { limit: 2, windowMs: 60_000 }),
     );
 
     expect((await request(app).get('/limited')).status).toBe(200);

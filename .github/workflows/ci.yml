@@ -1,0 +1,126 @@
+# GymConnect CI: every push and pull request.
+#   check: typecheck, lint, formatting, schema drift, dependency audit, and the full test suite
+#          against a real PostgreSQL with Row-Level Security enforced (restricted app role)
+#   image: builds the runtime and migrate images and scans the runtime image for vulnerabilities
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+
+      - run: npm ci
+
+      # A throwaway database with a password generated for this run (nothing hardcoded). The
+      # owner role runs migrations; the tests connect as a restricted role that RLS applies to.
+      - name: Start PostgreSQL
+        run: |
+          owner_pw=$(openssl rand -hex 24)
+          app_pw=$(openssl rand -hex 24)
+          echo "::add-mask::$owner_pw"
+          echo "::add-mask::$app_pw"
+          docker run -d --name ci-postgres -p 127.0.0.1:5432:5432 \
+            -e POSTGRES_USER=gc_owner -e POSTGRES_PASSWORD="$owner_pw" \
+            -e POSTGRES_DB=gymconnect_test postgres:17-alpine
+          for i in $(seq 1 30); do
+            docker exec ci-postgres pg_isready -U gc_owner -d gymconnect_test && break
+            sleep 1
+          done
+          {
+            echo "TEST_MIGRATION_DATABASE_URL=postgresql://gc_owner:${owner_pw}@127.0.0.1:5432/gymconnect_test"
+            echo "TEST_DATABASE_URL=postgresql://gc_app:${app_pw}@127.0.0.1:5432/gymconnect_test"
+            echo "REQUIRE_DB_TESTS=true"
+          } >> "$GITHUB_ENV"
+
+      - run: npm run typecheck
+      - run: npm run lint
+      - run: npm run format:check
+      - run: npm test
+
+      # The schema and the migrations must describe the same database.
+      - name: Schema drift
+        run: |
+          drift=$(MIGRATION_DATABASE_URL="$TEST_MIGRATION_DATABASE_URL" npx prisma migrate diff \
+            --from-config-datasource --to-schema prisma/schema.prisma --script)
+          if ! echo "$drift" | grep -q 'This is an empty migration'; then
+            echo "$drift"
+            echo "::error::prisma/schema.prisma differs from the migrations"
+            exit 1
+          fi
+
+      - name: Audit production dependencies
+        run: npm audit --omit=dev --audit-level=high
+
+  image:
+    needs: check
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Build runtime image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          target: runtime
+          load: true
+          tags: gymconnect-api:ci
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Build migrate image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          target: migrate
+          tags: gymconnect-migrate:ci
+          cache-from: type=gha
+
+      - name: Scan the runtime image
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          image-ref: gymconnect-api:ci
+          scanners: vuln
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          exit-code: '1'
+
+      - name: Smoke-test the image
+        run: |
+          # Starts with a minimal environment, answers liveness, then stops cleanly on SIGTERM.
+          docker run -d --name smoke -p 127.0.0.1:4000:4000 \
+            -e NODE_ENV=test -e LOG_LEVEL=warn \
+            -e DATABASE_URL=postgresql://nobody:nothing@127.0.0.1:1/none \
+            -e JWT_ACCESS_SECRET="$(openssl rand -hex 32)" \
+            -e JWT_REFRESH_SECRET="$(openssl rand -hex 32)" \
+            -e CHECK_IN_CODE_SECRET="$(openssl rand -hex 32)" \
+            gymconnect-api:ci
+          for i in $(seq 1 20); do
+            curl -fsS http://127.0.0.1:4000/api/v1/health/live && break
+            sleep 1
+          done
+          curl -fsS http://127.0.0.1:4000/api/v1/health/live
+          # Not ready without a database.
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:4000/api/v1/health/ready)" = 503
+          docker stop -t 15 smoke
+          test "$(docker inspect smoke --format '{{.State.ExitCode}}')" = 0

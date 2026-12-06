@@ -1,0 +1,15 @@
+# Keep the build context small and free of secrets and local state.
+.git
+.github
+node_modules
+dist
+coverage
+src/generated
+.env
+.env.*
+!.env.example
+deploy
+*.log
+.DS_Store
+.vscode
+.idea

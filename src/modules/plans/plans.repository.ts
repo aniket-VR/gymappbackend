@@ -50,16 +50,15 @@ export async function listPlans(
     status: filter.status,
     AND: conditions,
   };
-  const [items, total] = await Promise.all([
-    db.membershipPlan.findMany({
-      where,
-      include: planWithBranches,
-      orderBy: [{ sortOrder: 'asc' }, { name: 'asc' }, { id: 'asc' }],
-      skip: filter.skip,
-      take: filter.take,
-    }),
-    db.membershipPlan.count({ where }),
-  ]);
+  // One after the other: a transaction's connection runs one query at a time.
+  const items = await db.membershipPlan.findMany({
+    where,
+    include: planWithBranches,
+    orderBy: [{ sortOrder: 'asc' }, { name: 'asc' }, { id: 'asc' }],
+    skip: filter.skip,
+    take: filter.take,
+  });
+  const total = await db.membershipPlan.count({ where });
   return { items, total };
 }
 

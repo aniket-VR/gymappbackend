@@ -37,16 +37,15 @@ export async function listStaff(
     gymId,
     ...(filter.status ? { status: filter.status } : {}),
   };
-  const [items, total] = await Promise.all([
-    db.gymStaff.findMany({
-      where,
-      include: staffWithDetails,
-      orderBy: [{ status: 'asc' }, { createdAt: 'asc' }],
-      skip: filter.skip,
-      take: filter.take,
-    }),
-    db.gymStaff.count({ where }),
-  ]);
+  // One after the other: a transaction's connection runs one query at a time.
+  const items = await db.gymStaff.findMany({
+    where,
+    include: staffWithDetails,
+    orderBy: [{ status: 'asc' }, { createdAt: 'asc' }],
+    skip: filter.skip,
+    take: filter.take,
+  });
+  const total = await db.gymStaff.count({ where });
   return { items, total };
 }
 

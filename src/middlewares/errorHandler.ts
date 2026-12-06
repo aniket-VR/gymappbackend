@@ -1,5 +1,6 @@
 import type { ErrorRequestHandler } from 'express';
 import { ZodError } from 'zod';
+import { captureError } from '../config/sentry.js';
 import { Prisma } from '../generated/prisma/client.js';
 import type { ApiErrorResponse } from '../types/api.js';
 import { AppError, type ErrorDetail } from '../utils/errors.js';
@@ -116,6 +117,14 @@ export const errorHandler: ErrorRequestHandler = (error: unknown, req, res, next
   if (normalized.statusCode >= 500) {
     // `req.log` is provided by requestLogger, which is always mounted first.
     req.log.error({ err: error, requestId }, 'Unhandled error while processing request');
+    // Ids only: the route pattern (never the URL with its values) and the request id, so the
+    // report can be matched with the log line.
+    const route = (req.route as { path?: unknown } | undefined)?.path;
+    captureError(error, {
+      requestId,
+      method: req.method,
+      route: typeof route === 'string' ? route : undefined,
+    });
   }
 
   const body: ApiErrorResponse = {

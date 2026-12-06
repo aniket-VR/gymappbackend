@@ -89,15 +89,14 @@ export async function listCheckIns(
   where: Prisma.CheckInWhereInput & { gymId: string },
   page: { skip: number; take: number },
 ): Promise<{ items: CheckInWithDetails[]; total: number }> {
-  const [items, total] = await Promise.all([
-    db.checkIn.findMany({
-      where,
-      include: checkInInclude,
-      orderBy: [{ checkedInAt: 'desc' }, { id: 'desc' }],
-      ...page,
-    }),
-    db.checkIn.count({ where }),
-  ]);
+  // One after the other: a transaction's connection runs one query at a time.
+  const items = await db.checkIn.findMany({
+    where,
+    include: checkInInclude,
+    orderBy: [{ checkedInAt: 'desc' }, { id: 'desc' }],
+    ...page,
+  });
+  const total = await db.checkIn.count({ where });
   return { items, total };
 }
 
