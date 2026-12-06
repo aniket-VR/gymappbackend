@@ -1,3 +1,4 @@
+import { createDefaultCategories } from '../expenses/expense-categories.repository.js';
 import { randomBytes } from 'node:crypto';
 import { prisma } from '../../config/database.js';
 import { setTenantContext, withUserContext } from '../../config/tenancy.js';
@@ -92,6 +93,7 @@ export async function createGym(
       gymId: gym.id,
     });
     await createStaff(db, { gymId: gym.id, userId: auth.userId, role: 'OWNER', addedById: null });
+    await createDefaultCategories(db, gym.id);
 
     return { gym: toGymData(gym), branch: toBranchData(createdBranch), role: 'OWNER' as const };
   });
@@ -126,6 +128,9 @@ export async function updateGym(tenant: TenantContext, input: UpdateGymBody): Pr
     ...(input.legalName !== undefined ? { legalName: input.legalName } : {}),
     ...(input.gstin !== undefined ? { gstin: input.gstin } : {}),
     ...(input.receiptPrefix !== undefined ? { receiptPrefix: input.receiptPrefix } : {}),
+    ...(input.pettyCashLimitPaise !== undefined
+      ? { pettyCashLimitPaise: input.pettyCashLimitPaise }
+      : {}),
   });
   return toGymData(gym);
 }

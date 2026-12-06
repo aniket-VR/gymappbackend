@@ -12,6 +12,7 @@ export const gymSchema = z
     legalName: z.string().nullable(),
     gstin: z.string().nullable(),
     receiptPrefix: z.string(),
+    pettyCashLimitPaise: z.number().int(),
     createdAt: z.iso.datetime(),
     updatedAt: z.iso.datetime(),
   })
@@ -64,6 +65,7 @@ export function toGymData(gym: Gym): GymData {
     legalName: gym.legalName,
     gstin: gym.gstin,
     receiptPrefix: gym.receiptPrefix,
+    pettyCashLimitPaise: gym.pettyCashLimitPaise,
     createdAt: gym.createdAt.toISOString(),
     updatedAt: gym.updatedAt.toISOString(),
   };

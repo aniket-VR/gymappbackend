@@ -82,10 +82,27 @@ describe('role permissions', () => {
     }
   });
 
+  it('lets the front desk record petty expenses; only OWNER/MANAGER manage them and payroll', () => {
+    for (const permission of ['expenses:read', 'expenses:write'] as const) {
+      expect(GYM_ROLES.filter((role) => hasPermission(role, permission))).toEqual([
+        'OWNER',
+        'MANAGER',
+        'RECEPTIONIST',
+      ]);
+    }
+    for (const permission of ['expenses:manage', 'payroll:manage'] as const) {
+      expect(GYM_ROLES.filter((role) => hasPermission(role, permission))).toEqual([
+        'OWNER',
+        'MANAGER',
+      ]);
+    }
+  });
+
   it('TRAINER cannot see the staff list or attendance', () => {
     expect(hasPermission('TRAINER', 'staff:read')).toBe(false);
     expect(hasPermission('TRAINER', 'attendance:read')).toBe(false);
     expect(hasPermission('TRAINER', 'payments:read')).toBe(false);
+    expect(hasPermission('TRAINER', 'expenses:read')).toBe(false);
   });
 });
 

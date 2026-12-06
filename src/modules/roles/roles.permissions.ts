@@ -39,6 +39,13 @@ export const PERMISSIONS = [
   'payments:collect',
   // Record refunds and void payments entered by mistake.
   'payments:manage',
+  // Expenses: RECEPTIONIST records petty cash (up to the gym's limit) and sees only their own.
+  'expenses:read',
+  'expenses:write',
+  // Any amount, categories, voids, all expenses.
+  'expenses:manage',
+  // Salaries and PT commission: pay settings, payroll, payouts. Never for oneself (except OWNER).
+  'payroll:manage',
 ] as const;
 
 export type Permission = (typeof PERMISSIONS)[number];
@@ -76,6 +83,10 @@ const ROLE_PERMISSIONS: Record<GymRole, readonly Permission[]> = {
     'payments:read',
     'payments:collect',
     'payments:manage',
+    'expenses:read',
+    'expenses:write',
+    'expenses:manage',
+    'payroll:manage',
   ],
   // Front desk: registers members and sells plans (discounts capped), cannot cancel sales.
   RECEPTIONIST: [
@@ -91,6 +102,8 @@ const ROLE_PERMISSIONS: Record<GymRole, readonly Permission[]> = {
     'attendance:write',
     'payments:read',
     'payments:collect',
+    'expenses:read',
+    'expenses:write',
   ],
   TRAINER: ['gym:read', 'branches:read', 'trainers:read', 'plans:read'],
 };

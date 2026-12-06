@@ -52,6 +52,8 @@ describe.skipIf(!databaseReachable)('Row-Level Security (real PostgreSQL)', () =
     expect(await prisma.member.count()).toBe(0);
     expect(await prisma.memberSubscription.count()).toBe(0);
     expect(await prisma.subscriptionFreeze.count()).toBe(0);
+    expect(await prisma.expenseCategory.count()).toBe(0);
+    expect(await prisma.expense.count()).toBe(0);
   });
 
   /** A member of gym A with one subscription and one freeze, written directly. */
@@ -408,6 +410,122 @@ describe.skipIf(!databaseReachable)('Row-Level Security (real PostgreSQL)', () =
         note: 'Moving city',
       }),
     ).resolves.toBeTruthy(); // the refund series has its own numbers
+  });
+
+  it('isolates Phase 9 expenses and categories, with no member-app access', async () => {
+    const asA = <T>(fn: (db: Parameters<Parameters<typeof withTenant>[1]>[0]) => Promise<T>) =>
+      withTenant({ gymId: gymA.gymId, userId: ownerA.id }, fn);
+    const rent = await asA((db) =>
+      db.expenseCategory.findFirstOrThrow({ where: { gymId: gymA.gymId, name: 'Rent' } }),
+    );
+    const expense = await asA((db) =>
+      db.expense.create({
+        data: {
+          gymId: gymA.gymId,
+          branchId: gymA.branchId,
+          categoryId: rent.id,
+          amountPaise: 1000,
+          method: 'CASH',
+          description: 'Rent',
+          paidAt: new Date(),
+          spentOn: new Date('2026-01-01'),
+        },
+      }),
+    );
+    expect(await prisma.expense.count()).toBe(0); // default deny
+    expect(await prisma.expenseCategory.count()).toBe(0);
+    const fromB = await withTenant({ gymId: gymB.gymId, userId: ownerA.id }, async (db) => ({
+      expenses: await db.expense.count(),
+      categories: (await db.expenseCategory.findMany()).map((c) => c.gymId),
+      updated: (
+        await db.expense.updateMany({ where: { id: expense.id }, data: { amountPaise: 1 } })
+      ).count,
+    }));
+    expect(fromB.expenses).toBe(0);
+    expect(fromB.updated).toBe(0);
+    expect(new Set(fromB.categories)).toEqual(new Set([gymB.gymId])); // only its own defaults
+    // Gym B cannot file an expense under gym A's category (composite foreign key).
+    await expect(
+      withTenant({ gymId: gymB.gymId, userId: ownerA.id }, (db) =>
+        db.expense.create({
+          data: {
+            gymId: gymB.gymId,
+            branchId: gymB.branchId,
+            categoryId: rent.id,
+            amountPaise: 1000,
+            method: 'CASH',
+            description: 'x',
+            paidAt: new Date(),
+            spentOn: new Date('2026-01-01'),
+          },
+        }),
+      ),
+    ).rejects.toThrow();
+    // No self policy: even gym A's own owner sees nothing in user context.
+    expect(await withUserContext(ownerA.id, (db) => db.expense.count())).toBe(0);
+    expect(await withUserContext(ownerA.id, (db) => db.expenseCategory.count())).toBe(0);
+  });
+
+  it('the database keeps expenses, payouts and pay settings well-formed', async () => {
+    const asA = <T>(fn: (db: Parameters<Parameters<typeof withTenant>[1]>[0]) => Promise<T>) =>
+      withTenant({ gymId: gymA.gymId, userId: ownerA.id }, fn);
+    const { rent, salaries, staff } = await asA(async (db) => ({
+      rent: await db.expenseCategory.findFirstOrThrow({ where: { name: 'Rent' } }),
+      salaries: await db.expenseCategory.findFirstOrThrow({ where: { systemKey: 'SALARY' } }),
+      staff: await db.gymStaff.findFirstOrThrow({ where: { gymId: gymA.gymId } }),
+    }));
+    const write = (data: Partial<Prisma.ExpenseUncheckedCreateInput>) =>
+      asA((db) =>
+        db.expense.create({
+          data: {
+            gymId: gymA.gymId,
+            branchId: gymA.branchId,
+            categoryId: rent.id,
+            amountPaise: 1000,
+            method: 'CASH',
+            description: 'Bill',
+            paidAt: new Date(),
+            spentOn: new Date('2026-01-01'),
+            ...data,
+          },
+        }),
+      );
+    await expect(write({ amountPaise: 0 })).rejects.toThrow();
+    await expect(write({ gstPaise: 1001 })).rejects.toThrow(); // GST above the amount
+    await expect(write({ description: '  ' })).rejects.toThrow();
+    await expect(write({ staffId: staff.id })).rejects.toThrow(); // GENERAL with a staff member
+    await expect(write({ kind: 'SALARY', categoryId: salaries.id })).rejects.toThrow(); // no staff
+    await expect(
+      write({
+        kind: 'SALARY',
+        categoryId: salaries.id,
+        staffId: staff.id,
+        payPeriod: new Date('2026-01-15'), // not the first of a month
+      }),
+    ).rejects.toThrow();
+    await expect(
+      write({
+        kind: 'SALARY',
+        categoryId: salaries.id,
+        staffId: staff.id,
+        payPeriod: new Date('2026-01-01'),
+      }),
+    ).resolves.toBeTruthy();
+    await expect(write({ voidedAt: new Date() })).rejects.toThrow(); // void without a reason
+
+    // System categories cannot be archived; pay and limits stay in range.
+    await expect(
+      asA((db) =>
+        db.expenseCategory.update({ where: { id: salaries.id }, data: { status: 'ARCHIVED' } }),
+      ),
+    ).rejects.toThrow();
+    await expect(
+      asA((db) =>
+        db.staffProfile.create({
+          data: { gymId: gymA.gymId, staffId: staff.id, monthlySalaryPaise: -1 },
+        }),
+      ),
+    ).rejects.toThrow();
   });
 
   it("the member app (user context) reads only the user's own membership, read-only", async () => {

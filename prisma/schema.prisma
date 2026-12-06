@@ -107,6 +107,8 @@ model User {
   checkInsVoided         CheckIn[]            @relation("CheckInVoidedBy")
   paymentsRecorded       Payment[]            @relation("PaymentRecordedBy")
   paymentsVoided         Payment[]            @relation("PaymentVoidedBy")
+  expensesRecorded       Expense[]            @relation("ExpenseRecordedBy")
+  expensesVoided         Expense[]            @relation("ExpenseVoidedBy")
 
   @@map("users")
 }
@@ -186,28 +188,31 @@ enum GymStaffStatus {
 /// The tenant. Not itself under RLS: it is the registry of tenants (like `users`), read by id
 /// after authorization, and listed only by platform administrators.
 model Gym {
-  id            String    @id @default(uuid(7)) @db.Uuid
-  name          String    @db.VarChar(120)
+  id                  String    @id @default(uuid(7)) @db.Uuid
+  name                String    @db.VarChar(120)
   /// URL-friendly unique handle, e.g. "iron-temple-pune" (CHECK-constrained format).
-  slug          String    @unique @db.VarChar(60)
-  status        GymStatus @default(ACTIVE)
-  email         String?   @db.VarChar(254)
-  phone         String?   @db.VarChar(16)
+  slug                String    @unique @db.VarChar(60)
+  status              GymStatus @default(ACTIVE)
+  email               String?   @db.VarChar(254)
+  phone               String?   @db.VarChar(16)
   /// Billing (Phase 8): name and GSTIN printed on receipts; prefix of receipt numbers.
-  legalName     String?   @map("legal_name") @db.VarChar(200)
-  gstin         String?   @db.Char(15)
-  receiptPrefix String    @default("RCPT") @map("receipt_prefix") @db.VarChar(10)
-  createdById   String?   @map("created_by_id") @db.Uuid
-  createdAt     DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
-  updatedAt     DateTime  @updatedAt @map("updated_at") @db.Timestamptz(3)
+  legalName           String?   @map("legal_name") @db.VarChar(200)
+  gstin               String?   @db.Char(15)
+  receiptPrefix       String    @default("RCPT") @map("receipt_prefix") @db.VarChar(10)
+  /// Largest expense a RECEPTIONIST may record (petty cash, Phase 9).
+  pettyCashLimitPaise Int       @default(200000) @map("petty_cash_limit_paise")
+  createdById         String?   @map("created_by_id") @db.Uuid
+  createdAt           DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt           DateTime  @updatedAt @map("updated_at") @db.Timestamptz(3)
 
-  createdBy        User?             @relation("GymCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
-  branches         GymBranch[]
-  staff            GymStaff[]
-  membershipPlans  MembershipPlan[]
-  members          Member[]
-  ptPackages       PtPackage[]
-  receiptSequences ReceiptSequence[]
+  createdBy         User?             @relation("GymCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
+  branches          GymBranch[]
+  staff             GymStaff[]
+  membershipPlans   MembershipPlan[]
+  members           Member[]
+  ptPackages        PtPackage[]
+  receiptSequences  ReceiptSequence[]
+  expenseCategories ExpenseCategory[]
 
   @@index([status])
   @@index([createdById])
@@ -242,6 +247,7 @@ model GymBranch {
   ptCredits       PtCredit[]
   checkIns        CheckIn[]
   payments        Payment[]
+  expenses        Expense[]
 
   /// Target of composite foreign keys, so child rows cannot point at another gym's branch.
   @@unique([gymId, id])
@@ -271,6 +277,7 @@ model GymStaff {
   assignedMembers Member[]         @relation("AssignedTrainer")
   ptCredits       PtCredit[]
   ptSessions      PtSession[]
+  payouts         Expense[]
 
   @@unique([gymId, id])
   @@unique([gymId, userId])
@@ -336,6 +343,10 @@ model StaffProfile {
   emergencyContactName  String?   @map("emergency_contact_name") @db.VarChar(100)
   emergencyContactPhone String?   @map("emergency_contact_phone") @db.VarChar(16)
   notes                 String?   @db.VarChar(2000)
+  /// Pay (Phase 9). Set only through the pay endpoint (payroll:manage), never by oneself.
+  monthlySalaryPaise    Int?      @map("monthly_salary_paise")
+  /// PT commission per session delivered; copied onto each session when logged.
+  ptSessionRatePaise    Int?      @map("pt_session_rate_paise")
   createdAt             DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt             DateTime  @updatedAt @map("updated_at") @db.Timestamptz(3)
 
@@ -720,21 +731,23 @@ model PtCredit {
 /// One delivered PT session. Voided (never deleted) when logged by mistake.
 /// RLS: visible when app.gym_id matches; with only app.user_id set, the member's own.
 model PtSession {
-  id             String    @id @default(uuid(7)) @db.Uuid
-  gymId          String    @map("gym_id") @db.Uuid
-  creditId       String    @map("credit_id") @db.Uuid
-  memberId       String    @map("member_id") @db.Uuid
+  id              String    @id @default(uuid(7)) @db.Uuid
+  gymId           String    @map("gym_id") @db.Uuid
+  creditId        String    @map("credit_id") @db.Uuid
+  memberId        String    @map("member_id") @db.Uuid
   /// Who delivered it (stays correct if the credit's trainer changes later).
-  trainerStaffId String    @map("trainer_staff_id") @db.Uuid
-  sessionDate    DateTime  @map("session_date") @db.Date
+  trainerStaffId  String    @map("trainer_staff_id") @db.Uuid
+  sessionDate     DateTime  @map("session_date") @db.Date
   /// Trainer's notes. Staff-only.
-  notes          String?   @db.VarChar(1000)
-  loggedById     String?   @map("logged_by_id") @db.Uuid
-  voidedAt       DateTime? @map("voided_at") @db.Timestamptz(3)
-  voidedById     String?   @map("voided_by_id") @db.Uuid
-  voidReason     String?   @map("void_reason") @db.VarChar(300)
-  createdAt      DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
-  updatedAt      DateTime  @updatedAt @map("updated_at") @db.Timestamptz(3)
+  notes           String?   @db.VarChar(1000)
+  /// The trainer's per-session commission when logged (Phase 9); later rate changes do not apply.
+  commissionPaise Int       @default(0) @map("commission_paise")
+  loggedById      String?   @map("logged_by_id") @db.Uuid
+  voidedAt        DateTime? @map("voided_at") @db.Timestamptz(3)
+  voidedById      String?   @map("voided_by_id") @db.Uuid
+  voidReason      String?   @map("void_reason") @db.VarChar(300)
+  createdAt       DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt       DateTime  @updatedAt @map("updated_at") @db.Timestamptz(3)
 
   credit   PtCredit @relation(fields: [gymId, creditId, memberId], references: [gymId, id, memberId], onDelete: Restrict)
   trainer  GymStaff @relation(fields: [gymId, trainerStaffId], references: [gymId, id], onDelete: Restrict)
@@ -892,4 +905,84 @@ model ReceiptSequence {
 
   @@id([gymId, kind, financialYear])
   @@map("receipt_sequences")
+}
+
+// =============================================================================================
+// Phase 9: expenses, salaries and PT commission
+// =============================================================================================
+
+enum ExpenseKind {
+  GENERAL
+  /// A salary payout to a staff member for a month.
+  SALARY
+  /// A PT commission payout to a trainer for a month.
+  PT_COMMISSION
+
+  @@map("expense_kind")
+}
+
+/// What the gym spends on. Gym-defined, seeded with defaults. The two system categories
+/// (systemKey SALARY / PT_COMMISSION) hold salary and commission payouts only, and are never archived.
+/// RLS: visible only when app.gym_id matches.
+model ExpenseCategory {
+  id        String       @id @default(uuid(7)) @db.Uuid
+  gymId     String       @map("gym_id") @db.Uuid
+  name      String       @db.VarChar(60)
+  systemKey ExpenseKind? @map("system_key")
+  status    PlanStatus   @default(ACTIVE)
+  sortOrder Int          @default(0) @map("sort_order") @db.SmallInt
+  createdAt DateTime     @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt DateTime     @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  gym      Gym       @relation(fields: [gymId], references: [id], onDelete: Restrict)
+  expenses Expense[]
+
+  @@unique([gymId, id])
+  @@unique([gymId, name])
+  @@unique([gymId, systemKey])
+  @@map("expense_categories")
+}
+
+/// Money the gym paid out. Voided, never deleted.
+/// RLS: visible only when app.gym_id matches.
+model Expense {
+  id           String        @id @default(uuid(7)) @db.Uuid
+  gymId        String        @map("gym_id") @db.Uuid
+  branchId     String        @map("branch_id") @db.Uuid
+  categoryId   String        @map("category_id") @db.Uuid
+  kind         ExpenseKind   @default(GENERAL)
+  /// SALARY / PT_COMMISSION: who was paid, and the month (first day) the payout is for.
+  staffId      String?       @map("staff_id") @db.Uuid
+  payPeriod    DateTime?     @map("pay_period") @db.Date
+  amountPaise  Int           @map("amount_paise")
+  /// Input GST contained in amountPaise, from the supplier's bill (0 if none).
+  gstPaise     Int           @default(0) @map("gst_paise")
+  method       PaymentMethod
+  payee        String?       @db.VarChar(120)
+  description  String        @db.VarChar(300)
+  /// Bill / invoice number, UPI transaction id...
+  reference    String?       @db.VarChar(100)
+  paidAt       DateTime      @map("paid_at") @db.Timestamptz(3)
+  /// paidAt as a calendar date in the branch's time zone.
+  spentOn      DateTime      @map("spent_on") @db.Date
+  recordedById String?       @map("recorded_by_id") @db.Uuid
+  voidedAt     DateTime?     @map("voided_at") @db.Timestamptz(3)
+  voidedById   String?       @map("voided_by_id") @db.Uuid
+  voidReason   String?       @map("void_reason") @db.VarChar(300)
+  createdAt    DateTime      @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt    DateTime      @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  branch     GymBranch       @relation(fields: [gymId, branchId], references: [gymId, id], onDelete: Restrict)
+  category   ExpenseCategory @relation(fields: [gymId, categoryId], references: [gymId, id], onDelete: Restrict)
+  /// Composite FK: only checked when staffId is set; never another gym's staff.
+  staff      GymStaff?       @relation(fields: [gymId, staffId], references: [gymId, id], onDelete: Restrict)
+  recordedBy User?           @relation("ExpenseRecordedBy", fields: [recordedById], references: [id], onDelete: SetNull)
+  voidedBy   User?           @relation("ExpenseVoidedBy", fields: [voidedById], references: [id], onDelete: SetNull)
+
+  @@unique([gymId, id])
+  @@index([gymId, spentOn])
+  @@index([gymId, branchId, spentOn])
+  @@index([gymId, categoryId, spentOn])
+  @@index([gymId, staffId, payPeriod])
+  @@map("expenses")
 }

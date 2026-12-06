@@ -3,8 +3,15 @@ import { authenticate } from '../../middlewares/authenticate.js';
 import { requireGymPermission } from '../../middlewares/requireGymPermission.js';
 import { validate } from '../../middlewares/validate.js';
 import { attendanceRouter } from '../attendance/attendance.routes.js';
+import { expenseCategoriesRouter, expensesRouter } from '../expenses/expenses.routes.js';
 import { membersRouter } from '../members/members.routes.js';
 import { duesRouter, paymentsRouter } from '../payments/payments.routes.js';
+import {
+  myPayRouter,
+  payrollRouter,
+  ptCommissionRouter,
+  staffPayRouter,
+} from '../payroll/payroll.routes.js';
 import { plansRouter } from '../plans/plans.routes.js';
 import { myClientsRouter } from '../pt/my-clients.routes.js';
 import { ptCreditsRouter } from '../pt/pt-credits.routes.js';
@@ -34,6 +41,7 @@ gymsRouter.patch(
 );
 gymsRouter.use('/:gymId/branches', branchesRouter);
 gymsRouter.use('/:gymId/staff/:staffId/trainer-profile', trainerProfileRouter);
+gymsRouter.use('/:gymId/staff/:staffId/pay', staffPayRouter);
 gymsRouter.use('/:gymId/staff', staffRouter);
 gymsRouter.use('/:gymId/trainers', trainersRouter);
 gymsRouter.use('/:gymId/plans', plansRouter);
@@ -45,3 +53,8 @@ gymsRouter.use('/:gymId/my-clients', myClientsRouter);
 gymsRouter.use('/:gymId/check-ins', attendanceRouter);
 gymsRouter.use('/:gymId/payments', paymentsRouter);
 gymsRouter.use('/:gymId/dues', duesRouter);
+gymsRouter.use('/:gymId/expense-categories', expenseCategoriesRouter);
+gymsRouter.use('/:gymId/expenses', expensesRouter);
+gymsRouter.use('/:gymId/payroll', payrollRouter);
+gymsRouter.use('/:gymId/pt-commission', ptCommissionRouter);
+gymsRouter.use('/:gymId/my-pay', myPayRouter);

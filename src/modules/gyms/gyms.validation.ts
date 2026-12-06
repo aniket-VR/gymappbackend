@@ -56,6 +56,10 @@ export const updateGymBodySchema = z
     legalName: legalNameField.nullable().optional(),
     gstin: gstinField.nullable().optional(),
     receiptPrefix: receiptPrefixField.optional(),
+    pettyCashLimitPaise: z.number().int().min(0).max(10_000_000).optional().openapi({
+      description: 'Largest expense the front desk (RECEPTIONIST) may record. 0 disables it.',
+      example: 200000,
+    }),
   })
   .strict()
   .refine((body) => Object.keys(body).length > 0, 'at least one field is required')

@@ -33,6 +33,8 @@ describe.skipIf(!databaseReachable)('tenant isolation (real PostgreSQL)', () => 
   let gymBSessionId: string;
   let gymBCheckInId: string;
   let gymBPaymentId: string;
+  let gymBExpenseId: string;
+  let gymBCategoryId: string;
 
   beforeAll(async () => {
     await resetDatabase();
@@ -87,6 +89,21 @@ describe.skipIf(!databaseReachable)('tenant isolation (real PostgreSQL)', () => 
       .set('Authorization', ownerB.auth)
       .send({ subscriptionId: gymBSubscriptionId, amountPaise: 1000, method: 'CASH' });
     gymBPaymentId = (payment.body as { data: { id: string } }).data.id;
+    const categories = await request(app)
+      .get(`/api/v1/gyms/${gymB.gymId}/expense-categories`)
+      .set('Authorization', ownerB.auth);
+    gymBCategoryId = (categories.body as { data: { id: string }[] }).data[0]!.id;
+    const expense = await request(app)
+      .post(`/api/v1/gyms/${gymB.gymId}/expenses`)
+      .set('Authorization', ownerB.auth)
+      .send({
+        branchId: gymB.branchId,
+        categoryId: gymBCategoryId,
+        amountPaise: 1000,
+        method: 'CASH',
+        description: 'Rent',
+      });
+    gymBExpenseId = (expense.body as { data: { id: string } }).data.id;
   });
   afterEach(() => {
     vi.restoreAllMocks();
@@ -199,6 +216,50 @@ describe.skipIf(!databaseReachable)('tenant isolation (real PostgreSQL)', () => 
       ['get', `${g}/payments/${gymBPaymentId}/receipt`, undefined],
       ['post', `${g}/payments/${gymBPaymentId}/void`, { reason: 'Pwned' }],
       ['get', `${g}/dues`, undefined],
+      ['get', `${g}/expense-categories`, undefined],
+      ['post', `${g}/expense-categories`, { name: 'Pwned' }],
+      ['patch', `${g}/expense-categories/${gymBCategoryId}`, { name: 'Pwned' }],
+      ['get', `${g}/expenses`, undefined],
+      [
+        'post',
+        `${g}/expenses`,
+        {
+          branchId: gymB.branchId,
+          categoryId: gymBCategoryId,
+          amountPaise: 1,
+          method: 'CASH',
+          description: 'Pwned',
+        },
+      ],
+      ['get', `${g}/expenses/${gymBExpenseId}`, undefined],
+      ['post', `${g}/expenses/${gymBExpenseId}/void`, { reason: 'Pwned' }],
+      ['get', `${g}/staff/${gymBStaffId}/pay`, undefined],
+      ['put', `${g}/staff/${gymBStaffId}/pay`, { monthlySalaryPaise: 1, ptSessionRatePaise: null }],
+      ['get', `${g}/payroll?month=2026-01`, undefined],
+      ['get', `${g}/pt-commission?month=2026-01`, undefined],
+      ['get', `${g}/my-pay?month=2026-01`, undefined],
+      [
+        'post',
+        `${g}/payroll/salary-payouts`,
+        {
+          staffId: gymBStaffId,
+          month: '2026-01',
+          amountPaise: 1,
+          method: 'CASH',
+          branchId: gymB.branchId,
+        },
+      ],
+      [
+        'post',
+        `${g}/payroll/commission-payouts`,
+        {
+          staffId: gymBStaffId,
+          month: '2026-01',
+          amountPaise: 1,
+          method: 'CASH',
+          branchId: gymB.branchId,
+        },
+      ],
     ] as const;
   };
 
@@ -248,6 +309,33 @@ describe.skipIf(!databaseReachable)('tenant isolation (real PostgreSQL)', () => 
         `${a}/payments/refunds`,
         { subscriptionId: gymBSubscriptionId, amountPaise: 1, method: 'CASH', reason: 'x' },
         'SUBSCRIPTION_NOT_FOUND',
+      ],
+      ['get', `${a}/expenses/${gymBExpenseId}`, undefined, 'EXPENSE_NOT_FOUND'],
+      ['post', `${a}/expenses/${gymBExpenseId}/void`, { reason: 'x' }, 'EXPENSE_NOT_FOUND'],
+      [
+        'patch',
+        `${a}/expense-categories/${gymBCategoryId}`,
+        { name: 'x' },
+        'EXPENSE_CATEGORY_NOT_FOUND',
+      ],
+      ['get', `${a}/staff/${gymBStaffId}/pay`, undefined, 'STAFF_NOT_FOUND'],
+      [
+        'put',
+        `${a}/staff/${gymBStaffId}/pay`,
+        { monthlySalaryPaise: 1, ptSessionRatePaise: null },
+        'STAFF_NOT_FOUND',
+      ],
+      [
+        'post',
+        `${a}/payroll/salary-payouts`,
+        {
+          staffId: gymBStaffId,
+          month: '2026-01',
+          amountPaise: 1,
+          method: 'CASH',
+          branchId: gymA.branchId,
+        },
+        'STAFF_NOT_FOUND',
       ],
     ] as const;
     for (const [method, url, body, code] of probes) {
@@ -305,6 +393,17 @@ describe.skipIf(!databaseReachable)('tenant isolation (real PostgreSQL)', () => 
       .get(`/api/v1/gyms/${gymB.gymId}/payments/${gymBPaymentId}`)
       .set('Authorization', ownerB.auth);
     expect(payment.body).toMatchObject({ data: { voided: false, amountPaise: 1000 } });
+    const expense = await request(app)
+      .get(`/api/v1/gyms/${gymB.gymId}/expenses?status=ALL`)
+      .set('Authorization', ownerB.auth);
+    expect(expense.body).toMatchObject({
+      meta: { total: 1 },
+      data: [{ id: gymBExpenseId, voided: false, amountPaise: 1000 }],
+    });
+    const pay = await request(app)
+      .get(`/api/v1/gyms/${gymB.gymId}/staff/${gymBStaffId}/pay`)
+      .set('Authorization', ownerB.auth);
+    expect(pay.body).toMatchObject({ data: { monthlySalaryPaise: null } });
     const members = await request(app)
       .get(`/api/v1/gyms/${gymB.gymId}/members`)
       .set('Authorization', ownerB.auth);

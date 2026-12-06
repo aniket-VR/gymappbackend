@@ -3,13 +3,14 @@
 Backend API for **GymConnect**, a multi-tenant gym management platform (modular monolith).
 Node.js · TypeScript (strict) · Express 5 · PostgreSQL · Prisma 7 · Zod · Pino · Swagger · Vitest.
 
-> **Status: Phase 8 (payments).** Authentication (Phase 2); gyms, branches,
+> **Status: Phase 9 (expenses and payroll).** Authentication (Phase 2); gyms, branches,
 > per-gym staff roles, central tenant authorization and PostgreSQL Row-Level Security (Phase 3);
 > staff HR profiles and a trainer directory (Phase 4); membership plans with GST (Phase 5);
 > members, subscriptions, freezes and the member app's "my memberships" (Phase 6a); PT packages,
 > PT credits and session logging, assigned trainers and the trainer's "my clients" (Phase 6b);
 > member check-in at the desk or by rotating QR code, with access rules and overrides (Phase 7);
-> payments, installments, dues, refunds and numbered GST receipts (Phase 8).
+> payments, installments, dues, refunds and numbered GST receipts (Phase 8); expenses with
+> categories and a front-desk petty-cash limit, staff salaries and PT commission payouts (Phase 9).
 
 ## Requirements
 
@@ -122,7 +123,8 @@ it could bypass RLS it **refuses to start in production** and logs an error in d
 - Tenant tables (`gym_branches`, `gym_staff`, `gym_staff_branches`, `staff_profiles`,
   `trainer_profiles`, `trainer_branches`, `membership_plans`, `membership_plan_branches`,
   `members`, `member_subscriptions`, `subscription_freezes`, `pt_packages`, `pt_credits`,
-  `pt_sessions`, `check_ins`, `payments`, `receipt_sequences`, and every future one) have
+  `pt_sessions`, `check_ins`, `payments`, `receipt_sequences`, `expense_categories`, `expenses`,
+  and every future one) have
   RLS FORCEd on. Query them only inside `withTenant()` / `withUserContext()`
   (`src/config/tenancy.ts`); their repositories require a `TenantDb`, so forgetting is a compile
   error. Outside that context they return no rows.
@@ -339,6 +341,44 @@ curl -s localhost:4000/api/v1/gyms/$GYM_ID/payments/$PAY_ID/receipt -H "Authoriz
 curl -s localhost:4000/api/v1/gyms/$GYM_ID/dues -H "Authorization: Bearer $TOKEN"
 ```
 
+## Expenses and payroll
+
+- **Categories** (`GET/POST /gyms/:gymId/expense-categories`, `PATCH .../:categoryId`): every gym
+  starts with Rent, Electricity, Equipment, Maintenance, Marketing, Supplies, Salaries, Trainer
+  commission and Other. Salaries and Trainer commission are system categories: they hold payouts
+  only and cannot be archived. Managing categories needs `expenses:manage` and access to all branches.
+- **Expenses** (`POST /gyms/:gymId/expenses`, `expenses:write`): branch, category, `amountPaise`
+  (GST included), optional `gstPaise` from the supplier's bill, `method`, `payee`, `description`,
+  `reference`, `paidAt` (up to 30 days back). The front desk (RECEPTIONIST) is capped per expense at
+  the gym's `pettyCashLimitPaise` (default Rs 2,000; set with `PATCH /gyms/:gymId`), `403
+PETTY_CASH_LIMIT`. `GET /expenses` lists with live totals: the front desk sees only what they
+  recorded; managers see everything at their branches except payouts to managers and owners; owners
+  see everything. Voids (`POST /expenses/:id/void`) need `expenses:manage`.
+- **Pay** (`GET/PUT /gyms/:gymId/staff/:staffId/pay`): monthly salary and PT commission per session.
+  Set with `payroll:manage` (OWNER, MANAGER) for staff ranking below you within your branches; never
+  your own unless you are an owner. Anyone can read their own. Not part of the HR profile.
+- **Payroll** (`GET /payroll?month=YYYY-MM`): everyone you may pay who was employed during the
+  month, with salary, paid, due and status (UNPAID, PARTIALLY_PAID, PAID, OVERPAID, NOT_DUE). The
+  full salary is due for any part of a month (no proration). **PT commission**
+  (`GET /pt-commission?month=`): sessions delivered (not voided) per trainer; each session keeps the
+  trainer's rate from when it was logged. Payouts: `POST /payroll/salary-payouts` and
+  `POST /payroll/commission-payouts` record expenses in the system categories. `GET /my-pay?month=`
+  shows any staff member their own.
+- PT sessions logged before this phase carry no commission.
+
+```bash
+RENT_ID=$(curl -s localhost:4000/api/v1/gyms/$GYM_ID/expense-categories -H "Authorization: Bearer $TOKEN" | jq -r '.data[] | select(.name=="Rent") | .id')
+curl -s -X POST localhost:4000/api/v1/gyms/$GYM_ID/expenses -H "Authorization: Bearer $TOKEN" \
+  -H 'Content-Type: application/json' \
+  -d '{"branchId":"'$BRANCH_ID'","categoryId":"'$RENT_ID'","amountPaise":4500000,"method":"BANK_TRANSFER","description":"Rent, December"}'
+curl -s -X PUT localhost:4000/api/v1/gyms/$GYM_ID/staff/$STAFF_ID/pay -H "Authorization: Bearer $TOKEN" \
+  -H 'Content-Type: application/json' -d '{"monthlySalaryPaise":2500000,"ptSessionRatePaise":30000}'
+curl -s "localhost:4000/api/v1/gyms/$GYM_ID/payroll?month=2026-12" -H "Authorization: Bearer $TOKEN"
+curl -s -X POST localhost:4000/api/v1/gyms/$GYM_ID/payroll/salary-payouts -H "Authorization: Bearer $TOKEN" \
+  -H 'Content-Type: application/json' \
+  -d '{"staffId":"'$STAFF_ID'","month":"2026-12","amountPaise":2500000,"method":"BANK_TRANSFER","branchId":"'$BRANCH_ID'"}'
+```
+
 ## Authentication
 
 | Client                     | Access token (15 min)              | Refresh token (30 days, rotated on every use)                   |
@@ -433,11 +473,13 @@ src/
     pt/                 PT packages, PT credits and sessions, the trainer's "my clients"
     attendance/         check-ins (desk and QR), access rules in *.rules.ts, QR codes
     payments/           payments, refunds, voids, receipts, dues; member-app receipts
+    expenses/           expense categories, expenses, petty-cash limit; pay-month rules
+    payroll/            staff pay settings, monthly payroll, PT commission, payouts, my pay
     admin/              platform-admin endpoints
     index.ts            mounts module routers under /api/v1
   integrations/         third-party adapters: mailer (log-only until the notifications phase)
   utils/                AppError classes, zod (OpenAPI-enabled), password, openapi, money (GST),
-                        dates (calendar dates, time zones, plan end dates)
+                        dates (calendar dates, time zones, plan end dates), paid-at (backdating)
 scripts/                create-admin.ts, create-app-db-user.ts
   types/                shared API response types
   generated/            Prisma client (git-ignored, created by `prisma generate`)

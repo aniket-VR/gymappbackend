@@ -2,6 +2,7 @@ import { OpenAPIRegistry, OpenApiGeneratorV31 } from '@asteasolutions/zod-to-ope
 import { registerAdminDocs } from '../modules/admin/admin.docs.js';
 import { registerAttendanceDocs } from '../modules/attendance/attendance.docs.js';
 import { registerAuthDocs } from '../modules/auth/auth.docs.js';
+import { registerExpensesDocs } from '../modules/expenses/expenses.docs.js';
 import { registerGymsDocs } from '../modules/gyms/gyms.docs.js';
 import { registerHealthDocs } from '../modules/health/health.docs.js';
 import { registerMembersDocs } from '../modules/members/members.docs.js';
@@ -41,6 +42,7 @@ export function buildOpenApiDocument() {
   registerPtDocs(registry);
   registerAttendanceDocs(registry);
   registerPaymentsDocs(registry);
+  registerExpensesDocs(registry);
   registerAdminDocs(registry);
 
   return new OpenApiGeneratorV31(registry.definitions).generateDocument({

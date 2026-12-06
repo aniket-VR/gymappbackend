@@ -1,7 +1,8 @@
 import { type TenantDb, withTenant } from '../../config/tenancy.js';
 import { canAccessBranch, type TenantContext } from '../../middlewares/requireGymPermission.js';
 import { fromCalendarDate, todayIn } from '../../utils/dates.js';
-import { AppError, ConflictError, NotFoundError, ValidationError } from '../../utils/errors.js';
+import { AppError, ConflictError, NotFoundError } from '../../utils/errors.js';
+import { resolvePaidAt } from '../../utils/paid-at.js';
 import { type PaginationMeta, toSkipTake } from '../../utils/pagination.js';
 import { findGymById } from '../gyms/gyms.repository.js';
 import {
@@ -32,9 +33,6 @@ import type {
   RefundBody,
   VoidPaymentBody,
 } from './payments.validation.js';
-
-/** Clock differences between the desk and the server that a "now" payment may have. */
-const FUTURE_TOLERANCE_MS = 5 * 60 * 1000;
 
 const paymentNotFound = () => new NotFoundError('Payment not found', 'PAYMENT_NOT_FOUND');
 
@@ -105,20 +103,6 @@ async function paymentBranch(
   return loadOpenBranch(db, tenant.gymId, chosen);
 }
 
-/** When the money changed hands: now, or up to PAYMENT_BACKDATE_DAYS back, never ahead. */
-function paymentTime(paidAt: string | undefined, now: Date = new Date()): Date {
-  if (paidAt === undefined) return now;
-  const at = new Date(paidAt);
-  const problem =
-    at.getTime() > now.getTime() + FUTURE_TOLERANCE_MS
-      ? 'must not be in the future'
-      : at.getTime() < now.getTime() - PAYMENT_BACKDATE_DAYS * 24 * 60 * 60 * 1000
-        ? `must be within the last ${PAYMENT_BACKDATE_DAYS} days`
-        : null;
-  if (problem) throw new ValidationError([{ location: 'body', path: 'paidAt', message: problem }]);
-  return at;
-}
-
 /** Records the payment or refund row with the next receipt number of its series. */
 async function issue(
   db: TenantDb,
@@ -172,7 +156,7 @@ export async function collectPayment(
   tenant: TenantContext,
   input: CollectPaymentBody,
 ): Promise<PaymentData> {
-  const paidAt = paymentTime(input.paidAt);
+  const paidAt = resolvePaidAt(input.paidAt, PAYMENT_BACKDATE_DAYS);
   return withTenant(tenant, async (db) => {
     const sale = await loadSale(db, tenant, input);
     if (sale.cancelled) {
@@ -204,7 +188,7 @@ const exceedsPaid = (paid: number) =>
 
 /** Records money paid back to the member, up to what they paid for the sale. */
 export async function refund(tenant: TenantContext, input: RefundBody): Promise<PaymentData> {
-  const paidAt = paymentTime(input.paidAt);
+  const paidAt = resolvePaidAt(input.paidAt, PAYMENT_BACKDATE_DAYS);
   return withTenant(tenant, async (db) => {
     const sale = await loadSale(db, tenant, input);
     if (input.amountPaise > sale.amountPaidPaise) throw exceedsPaid(sale.amountPaidPaise);

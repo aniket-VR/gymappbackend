@@ -11,6 +11,7 @@ import {
   loadVisibleMember,
 } from '../members/members.service.js';
 import { hasPermission } from '../roles/roles.permissions.js';
+import { findStaffProfile } from '../staff/staff-profiles.repository.js';
 import { assertDiscountAllowed } from '../subscriptions/subscriptions.guards.js';
 import { findSubscription } from '../subscriptions/subscriptions.repository.js';
 import { loadTrainerFor } from './pt.guards.js';
@@ -266,6 +267,8 @@ export async function logSession(
     if (!(await repository.useSession(db, tenant.gymId, creditId))) {
       throw new ConflictError('No sessions left on this PT credit', 'NO_SESSIONS_LEFT');
     }
+    // The trainer's rate now; later rate changes do not reprice delivered sessions.
+    const pay = await findStaffProfile(db, tenant.gymId, credit.trainerStaffId);
     await repository.createSession(db, {
       gymId: tenant.gymId,
       creditId,
@@ -273,6 +276,7 @@ export async function logSession(
       trainerStaffId: credit.trainerStaffId,
       sessionDate: fromCalendarDate(sessionDate),
       notes: input.notes ?? null,
+      commissionPaise: pay?.ptSessionRatePaise ?? 0,
       loggedById: tenant.userId,
     });
     return toPtCreditCoreData(await reload(db, tenant.gymId, creditId));
