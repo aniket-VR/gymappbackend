@@ -5,6 +5,8 @@ import { AppError, ConflictError, NotFoundError } from '../../utils/errors.js';
 import { resolvePaidAt } from '../../utils/paid-at.js';
 import { type PaginationMeta, toSkipTake } from '../../utils/pagination.js';
 import { findGymById } from '../gyms/gyms.repository.js';
+import { Outbox } from '../notifications/notifications.outbox.js';
+import * as templates from '../notifications/notifications.templates.js';
 import {
   assertBranchInScope,
   isMemberVisible,
@@ -106,6 +108,7 @@ async function paymentBranch(
 /** Records the payment or refund row with the next receipt number of its series. */
 async function issue(
   db: TenantDb,
+  outbox: Outbox,
   tenant: TenantContext,
   sale: Sale,
   branch: { id: string; timezone: string },
@@ -143,7 +146,24 @@ async function issue(
     issuerGstin: gym.gstin,
     recordedById: tenant.userId,
   });
-  return toPaymentData(created);
+  const data = toPaymentData(created);
+  // The member's receipt (app inbox, email, push), sent once this transaction commits.
+  await outbox.notifyMember(db, {
+    gymId: tenant.gymId,
+    memberId: sale.memberId,
+    content: templates.receipt({
+      gymId: tenant.gymId,
+      gymName: gym.name,
+      kind: entry.kind,
+      paymentId: data.id,
+      receiptNo: data.receiptNo,
+      amountPaise: data.amountPaise,
+      method: data.method,
+      saleName: data.sale.name,
+      amountDuePaise: data.sale.amountDuePaise,
+    }),
+  });
+  return data;
 }
 
 const exceedsDue = (due: number) =>
@@ -157,7 +177,8 @@ export async function collectPayment(
   input: CollectPaymentBody,
 ): Promise<PaymentData> {
   const paidAt = resolvePaidAt(input.paidAt, PAYMENT_BACKDATE_DAYS);
-  return withTenant(tenant, async (db) => {
+  const outbox = new Outbox();
+  const payment = await withTenant(tenant, async (db) => {
     const sale = await loadSale(db, tenant, input);
     if (sale.cancelled) {
       throw new ConflictError('This sale was cancelled; nothing is due', 'SALE_CANCELLED');
@@ -170,7 +191,7 @@ export async function collectPayment(
       const fresh = await loadSale(db, tenant, input);
       throw exceedsDue(amountDue(fresh));
     }
-    return issue(db, tenant, sale, branch, {
+    return issue(db, outbox, tenant, sale, branch, {
       kind: 'PAYMENT',
       amountPaise: input.amountPaise,
       method: input.method,
@@ -179,6 +200,8 @@ export async function collectPayment(
       paidAt,
     });
   });
+  outbox.flush();
+  return payment;
 }
 
 const exceedsPaid = (paid: number) =>
@@ -189,7 +212,8 @@ const exceedsPaid = (paid: number) =>
 /** Records money paid back to the member, up to what they paid for the sale. */
 export async function refund(tenant: TenantContext, input: RefundBody): Promise<PaymentData> {
   const paidAt = resolvePaidAt(input.paidAt, PAYMENT_BACKDATE_DAYS);
-  return withTenant(tenant, async (db) => {
+  const outbox = new Outbox();
+  const payment = await withTenant(tenant, async (db) => {
     const sale = await loadSale(db, tenant, input);
     if (input.amountPaise > sale.amountPaidPaise) throw exceedsPaid(sale.amountPaidPaise);
     const branch = await paymentBranch(db, tenant, sale, input.branchId);
@@ -197,7 +221,7 @@ export async function refund(tenant: TenantContext, input: RefundBody): Promise<
       const fresh = await loadSale(db, tenant, input);
       throw exceedsPaid(fresh.amountPaidPaise);
     }
-    return issue(db, tenant, sale, branch, {
+    return issue(db, outbox, tenant, sale, branch, {
       kind: 'REFUND',
       amountPaise: input.amountPaise,
       method: input.method,
@@ -206,6 +230,8 @@ export async function refund(tenant: TenantContext, input: RefundBody): Promise<
       paidAt,
     });
   });
+  outbox.flush();
+  return payment;
 }
 
 /** A payment at one of the caller's branches (404 otherwise). */

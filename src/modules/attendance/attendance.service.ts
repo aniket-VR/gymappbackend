@@ -4,7 +4,11 @@ import { type CalendarDate, dateString, fromCalendarDate, todayIn } from '../../
 import { AppError, ConflictError, ForbiddenError, NotFoundError } from '../../utils/errors.js';
 import { type PaginationMeta, toSkipTake } from '../../utils/pagination.js';
 import { findBranch } from '../gyms/branches.repository.js';
+import { findGymById } from '../gyms/gyms.repository.js';
 import { lockMember } from '../members/members.repository.js';
+import { Outbox } from '../notifications/notifications.outbox.js';
+import { loadSettings } from '../notifications/notifications.repository.js';
+import * as templates from '../notifications/notifications.templates.js';
 import {
   assertBranchInScope,
   isMemberVisible,
@@ -172,7 +176,8 @@ export async function getEligibility(
 export async function checkIn(tenant: TenantContext, input: CheckInBody): Promise<CheckInData> {
   assertBranchInScope(tenant, input.branchId);
   const canOverride = hasPermission(tenant.role, 'attendance:manage');
-  return withTenant(tenant, async (db) => {
+  const outbox = new Outbox();
+  const result = await withTenant(tenant, async (db) => {
     const branch = await loadOpenBranch(db, tenant.gymId, input.branchId);
     const member = await loadVisibleMemberLocked(db, tenant, input.memberId);
     const { today, existing, decision } = await evaluateCheckIn(db, tenant.gymId, member, branch);
@@ -203,8 +208,30 @@ export async function checkIn(tenant: TenantContext, input: CheckInBody): Promis
       recordedById: tenant.userId,
       ...override,
     });
-    return toCheckInData(created);
+    const data = toCheckInData(created);
+    // Desk check-ins only (members see their own QR check-ins): "your membership was used".
+    if ((await loadSettings(db, tenant.gymId)).checkInNotice) {
+      const gym = await findGymById(tenant.gymId, db);
+      await outbox.notifyMember(db, {
+        gymId: tenant.gymId,
+        memberId: member.id,
+        content: templates.checkIn({
+          gymId: tenant.gymId,
+          gymName: gym?.name ?? 'your gym',
+          branchName: data.branchName,
+          checkInId: data.id,
+          time: new Intl.DateTimeFormat('en-IN', {
+            timeZone: branch.timezone,
+            hour: 'numeric',
+            minute: '2-digit',
+          }).format(created.checkedInAt),
+        }),
+      });
+    }
+    return data;
   });
+  outbox.flush();
+  return result;
 }
 
 async function loadVisibleCheckIn(db: TenantDb, tenant: TenantContext, checkInId: string) {

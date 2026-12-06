@@ -85,6 +85,10 @@ model User {
   /// immediately (logout-all, password change/reset).
   tokenVersion    Int           @default(0) @map("token_version")
   lastLoginAt     DateTime?     @map("last_login_at") @db.Timestamptz(3)
+  /// Notification preferences (Phase 10): reminders and activity by email / push. Receipts and
+  /// account emails ignore them.
+  notifyEmail     Boolean       @default(true) @map("notify_email")
+  notifyPush      Boolean       @default(true) @map("notify_push")
   createdAt       DateTime      @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt       DateTime      @updatedAt @map("updated_at") @db.Timestamptz(3)
 
@@ -94,21 +98,24 @@ model User {
   staffRoles    GymStaff[]     @relation("StaffUser")
   staffAdded    GymStaff[]     @relation("StaffAddedBy")
 
-  memberships            Member[]             @relation("MemberUser")
-  membersCreated         Member[]             @relation("MemberCreatedBy")
-  subscriptionsSold      MemberSubscription[] @relation("SubscriptionSoldBy")
-  subscriptionsCancelled MemberSubscription[] @relation("SubscriptionCancelledBy")
-  freezesCreated         SubscriptionFreeze[] @relation("FreezeCreatedBy")
-  ptCreditsSold          PtCredit[]           @relation("PtCreditSoldBy")
-  ptCreditsCancelled     PtCredit[]           @relation("PtCreditCancelledBy")
-  ptSessionsLogged       PtSession[]          @relation("PtSessionLoggedBy")
-  ptSessionsVoided       PtSession[]          @relation("PtSessionVoidedBy")
-  checkInsRecorded       CheckIn[]            @relation("CheckInRecordedBy")
-  checkInsVoided         CheckIn[]            @relation("CheckInVoidedBy")
-  paymentsRecorded       Payment[]            @relation("PaymentRecordedBy")
-  paymentsVoided         Payment[]            @relation("PaymentVoidedBy")
-  expensesRecorded       Expense[]            @relation("ExpenseRecordedBy")
-  expensesVoided         Expense[]            @relation("ExpenseVoidedBy")
+  memberships                 Member[]                  @relation("MemberUser")
+  membersCreated              Member[]                  @relation("MemberCreatedBy")
+  subscriptionsSold           MemberSubscription[]      @relation("SubscriptionSoldBy")
+  subscriptionsCancelled      MemberSubscription[]      @relation("SubscriptionCancelledBy")
+  freezesCreated              SubscriptionFreeze[]      @relation("FreezeCreatedBy")
+  ptCreditsSold               PtCredit[]                @relation("PtCreditSoldBy")
+  ptCreditsCancelled          PtCredit[]                @relation("PtCreditCancelledBy")
+  ptSessionsLogged            PtSession[]               @relation("PtSessionLoggedBy")
+  ptSessionsVoided            PtSession[]               @relation("PtSessionVoidedBy")
+  checkInsRecorded            CheckIn[]                 @relation("CheckInRecordedBy")
+  checkInsVoided              CheckIn[]                 @relation("CheckInVoidedBy")
+  paymentsRecorded            Payment[]                 @relation("PaymentRecordedBy")
+  paymentsVoided              Payment[]                 @relation("PaymentVoidedBy")
+  expensesRecorded            Expense[]                 @relation("ExpenseRecordedBy")
+  expensesVoided              Expense[]                 @relation("ExpenseVoidedBy")
+  notifications               Notification[]
+  pushDevices                 PushDevice[]
+  notificationSettingsUpdated GymNotificationSettings[] @relation("NotificationSettingsUpdatedBy")
 
   @@map("users")
 }
@@ -205,14 +212,16 @@ model Gym {
   createdAt           DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt           DateTime  @updatedAt @map("updated_at") @db.Timestamptz(3)
 
-  createdBy         User?             @relation("GymCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
-  branches          GymBranch[]
-  staff             GymStaff[]
-  membershipPlans   MembershipPlan[]
-  members           Member[]
-  ptPackages        PtPackage[]
-  receiptSequences  ReceiptSequence[]
-  expenseCategories ExpenseCategory[]
+  createdBy            User?                    @relation("GymCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
+  branches             GymBranch[]
+  staff                GymStaff[]
+  membershipPlans      MembershipPlan[]
+  members              Member[]
+  ptPackages           PtPackage[]
+  receiptSequences     ReceiptSequence[]
+  expenseCategories    ExpenseCategory[]
+  notificationSettings GymNotificationSettings?
+  notifications        Notification[]
 
   @@index([status])
   @@index([createdById])
@@ -538,6 +547,7 @@ model Member {
   subscriptions   MemberSubscription[]
   checkIns        CheckIn[]
   payments        Payment[]
+  notifications   Notification[]
 
   @@unique([gymId, id])
   @@unique([gymId, memberNumber])
@@ -985,4 +995,148 @@ model Expense {
   @@index([gymId, categoryId, spentOn])
   @@index([gymId, staffId, payPeriod])
   @@map("expenses")
+}
+
+// ----- Notifications (Phase 10) -------------------------------------------------------------------
+
+enum NotificationType {
+  PAYMENT_RECEIPT
+  REFUND_RECEIPT
+  PT_SESSION_LOGGED
+  PT_SESSION_VOIDED
+  CHECK_IN
+  MEMBERSHIP_EXPIRING
+  MEMBERSHIP_EXPIRED
+  PAYMENT_DUE
+  STAFF_DIGEST
+
+  @@map("notification_type")
+}
+
+enum NotificationChannel {
+  EMAIL
+  PUSH
+
+  @@map("notification_channel")
+}
+
+enum DeliveryStatus {
+  PENDING
+  SENT
+  FAILED
+  SKIPPED
+
+  @@map("delivery_status")
+}
+
+enum PushPlatform {
+  ANDROID
+  IOS
+  WEB
+
+  @@map("push_platform")
+}
+
+enum StaffDigestFrequency {
+  OFF
+  DAILY
+  WEEKLY
+
+  @@map("staff_digest_frequency")
+}
+
+/// One gym's notification switches. Missing row = defaults.
+model GymNotificationSettings {
+  gymId                    String               @id @map("gym_id") @db.Uuid
+  expiryReminders          Boolean              @default(true) @map("expiry_reminders")
+  /// Days before the end date to remind, e.g. {7,1}.
+  expiryReminderDays       Int[]                @default([7, 1]) @map("expiry_reminder_days")
+  expiredNotice            Boolean              @default(true) @map("expired_notice")
+  duesReminders            Boolean              @default(true) @map("dues_reminders")
+  duesReminderIntervalDays Int                  @default(7) @map("dues_reminder_interval_days") @db.SmallInt
+  ptActivity               Boolean              @default(true) @map("pt_activity")
+  /// Off by default: a notice to the member when staff check them in at the desk.
+  checkInNotice            Boolean              @default(false) @map("check_in_notice")
+  staffDigest              StaffDigestFrequency @default(WEEKLY) @map("staff_digest")
+  /// Local hour (branch time zone) at which reminders and digests go out.
+  reminderHour             Int                  @default(9) @map("reminder_hour") @db.SmallInt
+  updatedById              String?              @map("updated_by_id") @db.Uuid
+  createdAt                DateTime             @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt                DateTime             @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  gym       Gym   @relation(fields: [gymId], references: [id], onDelete: Restrict)
+  updatedBy User? @relation("NotificationSettingsUpdatedBy", fields: [updatedById], references: [id], onDelete: SetNull)
+
+  @@map("gym_notification_settings")
+}
+
+/// An inbox entry for one user, about one gym. Content is rendered when created.
+model Notification {
+  id        String           @id @default(uuid(7)) @db.Uuid
+  gymId     String           @map("gym_id") @db.Uuid
+  userId    String           @map("user_id") @db.Uuid
+  /// The member it is about, if any (composite FK: never another gym's member).
+  memberId  String?          @map("member_id") @db.Uuid
+  type      NotificationType
+  title     String           @db.VarChar(150)
+  body      String           @db.VarChar(1000)
+  /// Deep-link ids for the apps (paymentId, subscriptionId...). Never secrets.
+  data      Json             @default("{}")
+  /// Scheduled reminders: makes reruns idempotent. Null for one-off events.
+  dedupeKey String?          @map("dedupe_key") @db.VarChar(200)
+  readAt    DateTime?        @map("read_at") @db.Timestamptz(3)
+  createdAt DateTime         @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  gym        Gym                    @relation(fields: [gymId], references: [id], onDelete: Restrict)
+  user       User                   @relation(fields: [userId], references: [id], onDelete: Cascade)
+  member     Member?                @relation(fields: [gymId, memberId], references: [gymId, id], onDelete: Cascade)
+  deliveries NotificationDelivery[]
+
+  @@unique([gymId, id])
+  @@unique([gymId, userId, dedupeKey])
+  @@index([userId, createdAt])
+  @@index([gymId, memberId, createdAt])
+  @@index([gymId, createdAt])
+  @@map("notifications")
+}
+
+/// Sending one notification on one channel (the outbox).
+model NotificationDelivery {
+  id             String              @id @default(uuid(7)) @db.Uuid
+  gymId          String              @map("gym_id") @db.Uuid
+  notificationId String              @map("notification_id") @db.Uuid
+  userId         String              @map("user_id") @db.Uuid
+  channel        NotificationChannel
+  status         DeliveryStatus      @default(PENDING)
+  attempts       Int                 @default(0) @db.SmallInt
+  /// While a worker holds it; another worker may take it over after this time.
+  lockedUntil    DateTime?           @map("locked_until") @db.Timestamptz(3)
+  /// Earliest time of the next attempt (backoff).
+  nextAttemptAt  DateTime            @default(now()) @map("next_attempt_at") @db.Timestamptz(3)
+  lastError      String?             @map("last_error") @db.VarChar(300)
+  sentAt         DateTime?           @map("sent_at") @db.Timestamptz(3)
+  createdAt      DateTime            @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt      DateTime            @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  notification Notification @relation(fields: [gymId, notificationId], references: [gymId, id], onDelete: Cascade)
+
+  @@unique([notificationId, channel])
+  @@index([status, nextAttemptAt])
+  @@map("notification_deliveries")
+}
+
+/// An app install that receives push (FCM registration token). Per user, not per gym, like
+/// refresh tokens. A token belongs to one user at a time.
+model PushDevice {
+  id         String       @id @default(uuid(7)) @db.Uuid
+  userId     String       @map("user_id") @db.Uuid
+  token      String       @unique @db.VarChar(512)
+  platform   PushPlatform
+  createdAt  DateTime     @default(now()) @map("created_at") @db.Timestamptz(3)
+  lastSeenAt DateTime     @default(now()) @map("last_seen_at") @db.Timestamptz(3)
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@map("push_devices")
 }

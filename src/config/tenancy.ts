@@ -51,6 +51,26 @@ export function withUserContext<T>(userId: string, fn: (db: TenantDb) => Promise
 }
 
 /**
+ * Runs `fn` in one gym's context without a calling user: background jobs (notification delivery,
+ * reminders) acting for the gym itself.
+ */
+export function withSystemTenant<T>(gymId: string, fn: (db: TenantDb) => Promise<T>): Promise<T> {
+  return prisma.$transaction(async (tx) => fn(await setTenantContext(tx, { gymId, userId: null })));
+}
+
+/**
+ * The notification worker's cross-gym context: no gym, no user, `app.worker` on. The only policy
+ * that honours it is the read-only `worker_sweep` on notification_deliveries (due deliveries and
+ * their gym ids). Only the worker calls this.
+ */
+export function withWorkerContext<T>(fn: (db: TenantDb) => Promise<T>): Promise<T> {
+  return prisma.$transaction(async (tx) => {
+    await tx.$queryRaw`SELECT set_config('app.worker', 'on', true)`;
+    return fn(await setTenantContext(tx, { gymId: null, userId: null }));
+  });
+}
+
+/**
  * True when the connected role is subject to Row-Level Security. A superuser or BYPASSRLS role
  * silently ignores every policy, so the server refuses to start with one in production.
  */

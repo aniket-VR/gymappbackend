@@ -68,6 +68,33 @@ const envSchema = z
     // --- Attendance (Phase 7) ---
     // Signs the rotating QR codes branches display for member self check-in.
     CHECK_IN_CODE_SECRET: z.string().min(32, 'must be at least 32 characters'),
+
+    // --- Notifications (Phase 10) ---
+    // BullMQ queue. Optional in development (deliveries then wait for a worker); required in
+    // production.
+    REDIS_URL: z
+      .string()
+      .refine((v) => /^rediss?:\/\//.test(v), 'must be a redis:// or rediss:// URL')
+      .optional(),
+    // SMTP email. Without SMTP_HOST, emails are written to the log (never in production).
+    SMTP_HOST: z.string().min(1).optional(),
+    SMTP_PORT: z.coerce.number().int().min(1).max(65535).default(587),
+    // true = TLS from the start (port 465); false = STARTTLS when the server offers it.
+    SMTP_SECURE: z.enum(['true', 'false']).default('false'),
+    SMTP_USER: z.string().min(1).optional(),
+    SMTP_PASSWORD: z.string().min(1).optional(),
+    EMAIL_FROM: z.string().min(3).default('GymConnect <no-reply@localhost>'),
+    // Firebase Cloud Messaging (HTTP v1) service account. All three, or none (push is then
+    // written to the log in development and skipped in production).
+    FCM_PROJECT_ID: z.string().min(1).optional(),
+    FCM_CLIENT_EMAIL: z.email().optional(),
+    // PEM key; "\n" escapes are turned into newlines.
+    FCM_PRIVATE_KEY: z
+      .string()
+      .min(1)
+      .transform((v) => v.replace(/\\n/g, '\n'))
+      .optional(),
+    NOTIFICATION_RETENTION_DAYS: z.coerce.number().int().min(30).max(730).default(180),
   })
   .superRefine((env, ctx) => {
     if ([env.JWT_ACCESS_SECRET, env.JWT_REFRESH_SECRET].includes(env.CHECK_IN_CODE_SECRET)) {
@@ -75,6 +102,21 @@ const envSchema = z
         code: 'custom',
         path: ['CHECK_IN_CODE_SECRET'],
         message: 'must differ from the JWT secrets',
+      });
+    }
+    const fcm = [env.FCM_PROJECT_ID, env.FCM_CLIENT_EMAIL, env.FCM_PRIVATE_KEY];
+    if (fcm.some((v) => v !== undefined) && fcm.some((v) => v === undefined)) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['FCM_PROJECT_ID'],
+        message: 'set all of FCM_PROJECT_ID, FCM_CLIENT_EMAIL and FCM_PRIVATE_KEY, or none',
+      });
+    }
+    if ((env.SMTP_USER === undefined) !== (env.SMTP_PASSWORD === undefined)) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['SMTP_USER'],
+        message: 'set both SMTP_USER and SMTP_PASSWORD, or neither',
       });
     }
     if (env.JWT_ACCESS_SECRET === env.JWT_REFRESH_SECRET) {
@@ -98,6 +140,27 @@ const envSchema = z
         'CHECK_IN_CODE_SECRET',
         'DATABASE_URL',
       ] as const;
+      for (const key of ['REDIS_URL', 'SMTP_HOST'] as const) {
+        if (!env[key]) {
+          ctx.addIssue({ code: 'custom', path: [key], message: 'is required in production' });
+        }
+      }
+      if (env.EMAIL_FROM.includes('@localhost')) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['EMAIL_FROM'],
+          message: 'must be a real sender address in production',
+        });
+      }
+      for (const key of ['REDIS_URL', 'SMTP_PASSWORD'] as const) {
+        if (env[key]?.includes(PLACEHOLDER_MARKER)) {
+          ctx.addIssue({
+            code: 'custom',
+            path: [key],
+            message: `still contains the "${PLACEHOLDER_MARKER}" placeholder from .env.example`,
+          });
+        }
+      }
       for (const key of secrets) {
         if (env[key].includes(PLACEHOLDER_MARKER)) {
           ctx.addIssue({
@@ -113,6 +176,15 @@ const envSchema = z
     ...env,
     isProduction: env.NODE_ENV === 'production',
     isTest: env.NODE_ENV === 'test',
+    smtpSecure: env.SMTP_SECURE === 'true',
+    fcm:
+      env.FCM_PROJECT_ID && env.FCM_CLIENT_EMAIL && env.FCM_PRIVATE_KEY
+        ? {
+            projectId: env.FCM_PROJECT_ID,
+            clientEmail: env.FCM_CLIENT_EMAIL,
+            privateKey: env.FCM_PRIVATE_KEY,
+          }
+        : null,
     // Swagger UI is on by default, but off in production unless explicitly enabled.
     apiDocsEnabled: env.API_DOCS_ENABLED
       ? env.API_DOCS_ENABLED === 'true'

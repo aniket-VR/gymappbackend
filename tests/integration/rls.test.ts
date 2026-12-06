@@ -6,6 +6,7 @@ import {
   isRowLevelSecurityEnforced,
   withTenant,
   withUserContext,
+  withWorkerContext,
 } from '../../src/config/tenancy.js';
 import { captureEmails } from '../setup/auth-helpers.js';
 import { databaseReachable, resetDatabase } from '../setup/db.js';
@@ -54,6 +55,9 @@ describe.skipIf(!databaseReachable)('Row-Level Security (real PostgreSQL)', () =
     expect(await prisma.subscriptionFreeze.count()).toBe(0);
     expect(await prisma.expenseCategory.count()).toBe(0);
     expect(await prisma.expense.count()).toBe(0);
+    expect(await prisma.notification.count()).toBe(0);
+    expect(await prisma.notificationDelivery.count()).toBe(0);
+    expect(await prisma.gymNotificationSettings.count()).toBe(0);
   });
 
   /** A member of gym A with one subscription and one freeze, written directly. */
@@ -526,6 +530,139 @@ describe.skipIf(!databaseReachable)('Row-Level Security (real PostgreSQL)', () =
         }),
       ),
     ).rejects.toThrow();
+  });
+
+  it('isolates Phase 10 notifications; users read their own and may only mark them read', async () => {
+    const person = await createUser(app);
+    const asA = <T>(fn: (db: Parameters<Parameters<typeof withTenant>[1]>[0]) => Promise<T>) =>
+      withTenant({ gymId: gymA.gymId, userId: ownerA.id }, fn);
+    const n = await asA(async (db) => {
+      await db.gymNotificationSettings.create({ data: { gymId: gymA.gymId } });
+      const created = await db.notification.create({
+        data: { gymId: gymA.gymId, userId: person.id, type: 'CHECK_IN', title: 'Hi', body: 'Body' },
+      });
+      await db.notificationDelivery.create({
+        data: { gymId: gymA.gymId, notificationId: created.id, userId: person.id, channel: 'PUSH' },
+      });
+      return created;
+    });
+    // Default deny, and gym B sees nothing.
+    expect(await prisma.notification.count()).toBe(0);
+    expect(await prisma.notificationDelivery.count()).toBe(0);
+    expect(await prisma.gymNotificationSettings.count()).toBe(0);
+    const fromB = await withTenant({ gymId: gymB.gymId, userId: ownerA.id }, async (db) => ({
+      notifications: await db.notification.count(),
+      deliveries: await db.notificationDelivery.count(),
+      settings: await db.gymNotificationSettings.count(),
+      deleted: (await db.notification.deleteMany({})).count,
+    }));
+    expect(fromB).toEqual({ notifications: 0, deliveries: 0, settings: 0, deleted: 0 });
+
+    // The recipient (user context) reads it and marks it read...
+    const own = await withUserContext(person.id, async (db) => ({
+      notifications: await db.notification.count(),
+      deliveries: await db.notificationDelivery.count(),
+      marked: (await db.notification.updateMany({ data: { readAt: new Date() } })).count,
+      deleted: (await db.notification.deleteMany({})).count,
+    }));
+    expect(own).toEqual({ notifications: 1, deliveries: 0, marked: 1, deleted: 0 });
+    // ...but cannot change anything else (column privilege), even on their own row.
+    await expect(
+      withUserContext(person.id, (db) =>
+        db.notification.updateMany({ where: { id: n.id }, data: { title: 'Forged' } }),
+      ),
+    ).rejects.toThrow(/permission denied/);
+    // Nor can the gym itself rewrite what was sent.
+    await expect(
+      asA((db) => db.notification.update({ where: { id: n.id }, data: { body: 'Edited' } })),
+    ).rejects.toThrow(/permission denied/);
+    // Another user sees nothing.
+    expect(await withUserContext(ownerA.id, (db) => db.notification.count())).toBe(0);
+  });
+
+  it('the worker context lists due deliveries across gyms, read-only, and nothing else', async () => {
+    const person = await createUser(app);
+    for (const gym of [gymA, gymB]) {
+      await withTenant({ gymId: gym.gymId, userId: ownerA.id }, async (db) => {
+        const created = await db.notification.create({
+          data: { gymId: gym.gymId, userId: person.id, type: 'CHECK_IN', title: 'T', body: 'B' },
+        });
+        await db.notificationDelivery.create({
+          data: {
+            gymId: gym.gymId,
+            notificationId: created.id,
+            userId: person.id,
+            channel: 'EMAIL',
+          },
+        });
+      });
+    }
+    const seen = await withWorkerContext(async (db) => ({
+      deliveries: (await db.notificationDelivery.findMany()).map((d) => d.gymId).sort(),
+      notifications: await db.notification.count(),
+      members: await db.member.count(),
+      updated: (await db.notificationDelivery.updateMany({ data: { attempts: 9 } })).count,
+      deleted: (await db.notificationDelivery.deleteMany({})).count,
+    }));
+    expect(seen).toEqual({
+      deliveries: [gymA.gymId, gymB.gymId].sort(),
+      notifications: 0,
+      members: 0,
+      updated: 0,
+      deleted: 0,
+    });
+    // Outside the worker context the flag is off.
+    expect(await prisma.notificationDelivery.count()).toBe(0);
+  });
+
+  it('the database keeps notifications, deliveries and settings well-formed', async () => {
+    const person = await createUser(app);
+    const asA = <T>(fn: (db: Parameters<Parameters<typeof withTenant>[1]>[0]) => Promise<T>) =>
+      withTenant({ gymId: gymA.gymId, userId: ownerA.id }, fn);
+    const write = (data: Partial<Prisma.NotificationUncheckedCreateInput>) =>
+      asA((db) =>
+        db.notification.create({
+          data: {
+            gymId: gymA.gymId,
+            userId: person.id,
+            type: 'CHECK_IN',
+            title: 'T',
+            body: 'B',
+            ...data,
+          },
+        }),
+      );
+    await expect(write({ title: ' ' })).rejects.toThrow();
+    await expect(write({ data: [] })).rejects.toThrow(); // must be an object
+    await expect(write({ type: 'MEMBERSHIP_EXPIRING' })).rejects.toThrow(); // needs a dedupe key
+    await write({ type: 'MEMBERSHIP_EXPIRING', dedupeKey: 'k' });
+    await expect(write({ type: 'MEMBERSHIP_EXPIRING', dedupeKey: 'k' })).rejects.toThrow(); // twice
+    const n = await write({});
+    await expect(
+      asA((db) =>
+        db.notificationDelivery.create({
+          data: {
+            gymId: gymA.gymId,
+            notificationId: n.id,
+            userId: person.id,
+            channel: 'EMAIL',
+            status: 'SENT',
+          },
+        }),
+      ),
+    ).rejects.toThrow(); // SENT without sentAt
+    const settings = (data: Partial<Prisma.GymNotificationSettingsUncheckedCreateInput>) =>
+      asA((db) =>
+        db.gymNotificationSettings.upsert({
+          where: { gymId: gymA.gymId },
+          create: { gymId: gymA.gymId, ...data },
+          update: data,
+        }),
+      );
+    await expect(settings({ expiryReminderDays: [] })).rejects.toThrow();
+    await expect(settings({ expiryReminderDays: [61] })).rejects.toThrow();
+    await expect(settings({ reminderHour: 24 })).rejects.toThrow();
+    await expect(settings({ expiryReminderDays: [30, 7, 1] })).resolves.toBeTruthy();
   });
 
   it("the member app (user context) reads only the user's own membership, read-only", async () => {

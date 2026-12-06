@@ -10,6 +10,15 @@ const valid = {
   FRONTEND_ORIGINS: 'http://localhost:3000, https://dashboard.example.com/',
 };
 
+/** What production additionally requires (Phase 10: queue and email). */
+const production = {
+  ...valid,
+  NODE_ENV: 'production',
+  REDIS_URL: 'redis://:secret@redis.internal:6379',
+  SMTP_HOST: 'smtp.example.com',
+  EMAIL_FROM: 'Iron Temple <no-reply@example.com>',
+};
+
 describe('parseEnv', () => {
   it('accepts a valid environment and applies defaults', () => {
     const env = parseEnv(valid);
@@ -68,8 +77,7 @@ describe('parseEnv', () => {
   it('rejects placeholder secrets in production', () => {
     expect(() =>
       parseEnv({
-        ...valid,
-        NODE_ENV: 'production',
+        ...production,
         JWT_ACCESS_SECRET: 'change-me-' + 'x'.repeat(30),
       }),
     ).toThrow(/placeholder/);
@@ -85,9 +93,40 @@ describe('parseEnv', () => {
   });
 
   it('disables Swagger UI by default in production unless explicitly enabled', () => {
-    expect(parseEnv({ ...valid, NODE_ENV: 'production' }).apiDocsEnabled).toBe(false);
-    expect(
-      parseEnv({ ...valid, NODE_ENV: 'production', API_DOCS_ENABLED: 'true' }).apiDocsEnabled,
-    ).toBe(true);
+    expect(parseEnv(production).apiDocsEnabled).toBe(false);
+    expect(parseEnv({ ...production, API_DOCS_ENABLED: 'true' }).apiDocsEnabled).toBe(true);
+  });
+
+  it('requires Redis, an SMTP server and a real sender in production', () => {
+    for (const key of ['REDIS_URL', 'SMTP_HOST'] as const) {
+      const without: Record<string, string> = { ...production };
+      delete without[key];
+      expect(() => parseEnv(without)).toThrow(new RegExp(key));
+    }
+    expect(() =>
+      parseEnv({ ...production, EMAIL_FROM: 'GymConnect <no-reply@localhost>' }),
+    ).toThrow(/EMAIL_FROM/);
+    expect(() =>
+      parseEnv({ ...production, REDIS_URL: 'redis://:change-me-redis@localhost:6379' }),
+    ).toThrow(/placeholder/);
+    // Development works without any of them (log transports, no queue).
+    const dev = parseEnv(valid);
+    expect(dev.REDIS_URL).toBeUndefined();
+    expect(dev.fcm).toBeNull();
+  });
+
+  it('validates the notification settings', () => {
+    expect(() => parseEnv({ ...valid, REDIS_URL: 'http://localhost:6379' })).toThrow(/REDIS_URL/);
+    expect(() => parseEnv({ ...valid, SMTP_USER: 'apikey' })).toThrow(/SMTP_USER/);
+    expect(() => parseEnv({ ...valid, FCM_PROJECT_ID: 'gymconnect' })).toThrow(/FCM_PROJECT_ID/);
+    const env = parseEnv({
+      ...valid,
+      FCM_PROJECT_ID: 'gymconnect',
+      FCM_CLIENT_EMAIL: 'push@gymconnect.iam.gserviceaccount.com',
+      FCM_PRIVATE_KEY: '-----BEGIN PRIVATE KEY-----\\nabc\\n-----END PRIVATE KEY-----\\n',
+    });
+    expect(env.fcm?.privateKey).toBe(
+      '-----BEGIN PRIVATE KEY-----\nabc\n-----END PRIVATE KEY-----\n',
+    );
   });
 });

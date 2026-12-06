@@ -46,6 +46,7 @@ export const PERMISSIONS = [
   'expenses:manage',
   // Salaries and PT commission: pay settings, payroll, payouts. Never for oneself (except OWNER).
   'payroll:manage',
+  'notifications:manage',
 ] as const;
 
 export type Permission = (typeof PERMISSIONS)[number];
@@ -87,6 +88,7 @@ const ROLE_PERMISSIONS: Record<GymRole, readonly Permission[]> = {
     'expenses:write',
     'expenses:manage',
     'payroll:manage',
+    'notifications:manage',
   ],
   // Front desk: registers members and sells plans (discounts capped), cannot cancel sales.
   RECEPTIONIST: [

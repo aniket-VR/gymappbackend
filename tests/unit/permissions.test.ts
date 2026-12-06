@@ -90,7 +90,11 @@ describe('role permissions', () => {
         'RECEPTIONIST',
       ]);
     }
-    for (const permission of ['expenses:manage', 'payroll:manage'] as const) {
+    for (const permission of [
+      'expenses:manage',
+      'payroll:manage',
+      'notifications:manage',
+    ] as const) {
       expect(GYM_ROLES.filter((role) => hasPermission(role, permission))).toEqual([
         'OWNER',
         'MANAGER',

@@ -8,6 +8,7 @@ import { myMembershipsRouter } from './members/my-memberships.routes.js';
 import { myPaymentsRouter } from './payments/my-payments.routes.js';
 import { rolesRouter } from './roles/roles.routes.js';
 import { usersRouter } from './users/users.routes.js';
+import { myNotificationsRouter } from './notifications/notifications.routes.js';
 
 /** All business-module routers, mounted under /api/v1 by app.ts. */
 export const apiRouter = Router();
@@ -18,6 +19,7 @@ apiRouter.use('/auth', authRouter);
 apiRouter.use('/users/me/memberships', myMembershipsRouter);
 apiRouter.use('/users/me/check-ins', myCheckInsRouter);
 apiRouter.use('/users/me/payments', myPaymentsRouter);
+apiRouter.use('/users/me/notifications', myNotificationsRouter);
 apiRouter.use('/users', usersRouter);
 apiRouter.use('/roles', rolesRouter);
 apiRouter.use('/gyms', gymsRouter);

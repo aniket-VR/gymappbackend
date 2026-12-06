@@ -238,6 +238,9 @@ describe.skipIf(!databaseReachable)('tenant isolation (real PostgreSQL)', () => 
       ['get', `${g}/payroll?month=2026-01`, undefined],
       ['get', `${g}/pt-commission?month=2026-01`, undefined],
       ['get', `${g}/my-pay?month=2026-01`, undefined],
+      ['get', `${g}/notification-settings`, undefined],
+      ['patch', `${g}/notification-settings`, { checkInNotice: true }],
+      ['get', `${g}/notifications`, undefined],
       [
         'post',
         `${g}/payroll/salary-payouts`,
@@ -404,6 +407,10 @@ describe.skipIf(!databaseReachable)('tenant isolation (real PostgreSQL)', () => 
       .get(`/api/v1/gyms/${gymB.gymId}/staff/${gymBStaffId}/pay`)
       .set('Authorization', ownerB.auth);
     expect(pay.body).toMatchObject({ data: { monthlySalaryPaise: null } });
+    const notificationSettings = await request(app)
+      .get(`/api/v1/gyms/${gymB.gymId}/notification-settings`)
+      .set('Authorization', ownerB.auth);
+    expect(notificationSettings.body).toMatchObject({ data: { checkInNotice: false } });
     const members = await request(app)
       .get(`/api/v1/gyms/${gymB.gymId}/members`)
       .set('Authorization', ownerB.auth);

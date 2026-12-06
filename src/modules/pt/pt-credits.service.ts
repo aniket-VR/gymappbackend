@@ -11,6 +11,10 @@ import {
   loadVisibleMember,
 } from '../members/members.service.js';
 import { hasPermission } from '../roles/roles.permissions.js';
+import { findGymById } from '../gyms/gyms.repository.js';
+import { Outbox } from '../notifications/notifications.outbox.js';
+import { loadSettings } from '../notifications/notifications.repository.js';
+import * as templates from '../notifications/notifications.templates.js';
 import { findStaffProfile } from '../staff/staff-profiles.repository.js';
 import { assertDiscountAllowed } from '../subscriptions/subscriptions.guards.js';
 import { findSubscription } from '../subscriptions/subscriptions.repository.js';
@@ -234,7 +238,8 @@ export async function logSession(
   creditId: string,
   input: LogSessionBody,
 ): Promise<PtCreditCoreData> {
-  return withTenant(tenant, async (db) => {
+  const outbox = new Outbox();
+  const result = await withTenant(tenant, async (db) => {
     const credit = await repository.findCredit(db, tenant.gymId, creditId);
     const isTrainer = credit?.trainerStaffId === tenant.staffId;
     const isManager =
@@ -279,7 +284,38 @@ export async function logSession(
       commissionPaise: pay?.ptSessionRatePaise ?? 0,
       loggedById: tenant.userId,
     });
-    return toPtCreditCoreData(await reload(db, tenant.gymId, creditId));
+    const data = toPtCreditCoreData(await reload(db, tenant.gymId, creditId));
+    await notifySession(db, outbox, tenant.gymId, data, sessionDate, false);
+    return data;
+  });
+  outbox.flush();
+  return result;
+}
+
+/** Tells the member about a logged or voided PT session, if the gym has PT activity notices on. */
+async function notifySession(
+  db: TenantDb,
+  outbox: Outbox,
+  gymId: string,
+  credit: PtCreditCoreData,
+  sessionDate: string,
+  voided: boolean,
+): Promise<void> {
+  if (!(await loadSettings(db, gymId)).ptActivity) return;
+  const gym = await findGymById(gymId, db);
+  if (!gym) return;
+  await outbox.notifyMember(db, {
+    gymId,
+    memberId: credit.memberId,
+    content: templates.ptSession({
+      gymId,
+      gymName: gym.name,
+      creditId: credit.id,
+      trainerName: credit.trainer.fullName,
+      sessionDate,
+      sessionsLeft: credit.sessionsLeft,
+      voided,
+    }),
   });
 }
 
@@ -290,9 +326,11 @@ export async function voidSession(
   sessionId: string,
   input: VoidSessionBody,
 ): Promise<PtCreditData> {
-  return withTenant(tenant, async (db) => {
+  const outbox = new Outbox();
+  const result = await withTenant(tenant, async (db) => {
     await loadVisibleCredit(db, tenant, creditId);
-    if (!(await repository.findSession(db, tenant.gymId, creditId, sessionId))) {
+    const session = await repository.findSession(db, tenant.gymId, creditId, sessionId);
+    if (!session) {
       throw new NotFoundError('PT session not found', 'PT_SESSION_NOT_FOUND');
     }
     const voided = await repository.voidSession(db, tenant.gymId, creditId, sessionId, {
@@ -303,6 +341,10 @@ export async function voidSession(
       throw new ConflictError('This session was already voided', 'SESSION_ALREADY_VOIDED');
     }
     await repository.returnSession(db, tenant.gymId, creditId);
-    return toPtCreditData(await reload(db, tenant.gymId, creditId));
+    const data = toPtCreditData(await reload(db, tenant.gymId, creditId));
+    await notifySession(db, outbox, tenant.gymId, data, dateString(session.sessionDate), true);
+    return data;
   });
+  outbox.flush();
+  return result;
 }

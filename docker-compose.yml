@@ -18,5 +18,40 @@ services:
       timeout: 3s
       retries: 10
 
+  redis:
+    image: redis:7-alpine
+    container_name: gymconnect-redis
+    restart: unless-stopped
+    # AOF persistence: queued notifications survive a restart.
+    command:
+      [
+        'redis-server',
+        '--appendonly',
+        'yes',
+        '--requirepass',
+        '${REDIS_PASSWORD:?Set REDIS_PASSWORD in .env}',
+      ]
+    ports:
+      - '127.0.0.1:6379:6379'
+    volumes:
+      - gymconnect_redisdata:/data
+    healthcheck:
+      test: ['CMD-SHELL', 'redis-cli -a "$$REDIS_PASSWORD" --no-auth-warning ping | grep PONG']
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD}
+
+  # Local SMTP server that catches every email (UI at http://localhost:8025). Development only.
+  mailpit:
+    image: axllent/mailpit:latest
+    container_name: gymconnect-mailpit
+    restart: unless-stopped
+    ports:
+      - '127.0.0.1:1025:1025'
+      - '127.0.0.1:8025:8025'
+
 volumes:
   gymconnect_pgdata:
+  gymconnect_redisdata:

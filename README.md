@@ -3,14 +3,15 @@
 Backend API for **GymConnect**, a multi-tenant gym management platform (modular monolith).
 Node.js · TypeScript (strict) · Express 5 · PostgreSQL · Prisma 7 · Zod · Pino · Swagger · Vitest.
 
-> **Status: Phase 9 (expenses and payroll).** Authentication (Phase 2); gyms, branches,
+> **Status: Phase 10 (notifications).** Authentication (Phase 2); gyms, branches,
 > per-gym staff roles, central tenant authorization and PostgreSQL Row-Level Security (Phase 3);
 > staff HR profiles and a trainer directory (Phase 4); membership plans with GST (Phase 5);
 > members, subscriptions, freezes and the member app's "my memberships" (Phase 6a); PT packages,
 > PT credits and session logging, assigned trainers and the trainer's "my clients" (Phase 6b);
 > member check-in at the desk or by rotating QR code, with access rules and overrides (Phase 7);
 > payments, installments, dues, refunds and numbered GST receipts (Phase 8); expenses with
-> categories and a front-desk petty-cash limit, staff salaries and PT commission payouts (Phase 9).
+> categories and a front-desk petty-cash limit, staff salaries and PT commission payouts (Phase 9);
+> notifications by email, push and in-app inbox, with reminders, digests and a queue (Phase 10).
 
 ## Requirements
 
@@ -38,7 +39,7 @@ node -v   # should print v22.x
 
 ```bash
 cp .env.example .env          # see step 3 first: set POSTGRES_PASSWORD before starting
-docker compose up -d
+docker compose up -d          # PostgreSQL, Redis (queue) and Mailpit (catches dev email)
 docker compose exec postgres createdb -U gymconnect gymconnect_test   # database for tests
 ```
 
@@ -73,6 +74,7 @@ npm install                # also runs `prisma generate`
 npm run db:deploy          # apply migrations (as MIGRATION_DATABASE_URL, the owner role)
 npm run db:create-app-user # create the restricted API role named in DATABASE_URL
 npm run dev                # http://localhost:4000, restarts on file changes
+npm run worker             # second terminal: sends notifications, runs reminders (needs Redis)
 ```
 
 ### 5. Try it
@@ -124,7 +126,7 @@ it could bypass RLS it **refuses to start in production** and logs an error in d
   `trainer_profiles`, `trainer_branches`, `membership_plans`, `membership_plan_branches`,
   `members`, `member_subscriptions`, `subscription_freezes`, `pt_packages`, `pt_credits`,
   `pt_sessions`, `check_ins`, `payments`, `receipt_sequences`, `expense_categories`, `expenses`,
-  and every future one) have
+  `gym_notification_settings`, `notifications`, `notification_deliveries`, and every future one) have
   RLS FORCEd on. Query them only inside `withTenant()` / `withUserContext()`
   (`src/config/tenancy.ts`); their repositories require a `TenantDb`, so forgetting is a compile
   error. Outside that context they return no rows.
@@ -379,6 +381,45 @@ curl -s -X POST localhost:4000/api/v1/gyms/$GYM_ID/payroll/salary-payouts -H "Au
   -d '{"staffId":"'$STAFF_ID'","month":"2026-12","amountPaise":2500000,"method":"BANK_TRANSFER","branchId":"'$BRANCH_ID'"}'
 ```
 
+## Notifications
+
+- **Channels:** an in-app inbox (every notification), email over SMTP and push through Firebase
+  Cloud Messaging. Only members with a linked app account are notified; staff get digests.
+- **What is sent:**
+  - receipts and refund vouchers (always; they ignore opt-outs);
+  - PT sessions logged or voided;
+  - desk check-ins (off by default: "your membership was used");
+  - membership ending in N days, and ended;
+  - money still due, every N days;
+  - a daily or weekly (Monday) digest for owners and managers: memberships ending, money due,
+    last month's unpaid salaries, within their branches.
+- **Gym settings** (`GET/PATCH /gyms/:gymId/notification-settings`, `notifications:manage`): each
+  switch, reminder days, dues interval, digest frequency and the local hour reminders go out
+  (default 9:00 in each branch's time zone). `GET /gyms/:gymId/notifications` lists what members
+  were sent, with email/push delivery status.
+- **Member app** (`/users/me/notifications`): the inbox with `unreadCount`, `POST /:id/read`,
+  `POST /read-all`, `GET/PATCH /preferences` (email / push opt-out for reminders and activity),
+  `POST /push-devices` after sign-in and `POST /push-devices/unregister` on sign-out.
+- **How it works:** the notification and one delivery per channel are written in the same
+  transaction as the payment, session or check-in (an outbox), then queued in Redis (BullMQ).
+  `npm run worker` sends them, retries failures (1, 4, 16, 64 minutes; FAILED after 5 attempts),
+  sweeps every 15 seconds for anything whose job was lost, and runs reminders hourly. Reminders are
+  deduplicated, so reruns never send twice. The API works without Redis; deliveries then wait for
+  the worker. Inbox entries older than `NOTIFICATION_RETENTION_DAYS` (180) are deleted.
+- **Configuration:** `REDIS_URL`; `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURE`, `SMTP_USER`,
+  `SMTP_PASSWORD`, `EMAIL_FROM` (Redis, SMTP host and a real sender are required in production);
+  `FCM_PROJECT_ID`, `FCM_CLIENT_EMAIL`, `FCM_PRIVATE_KEY` (optional). Without SMTP or FCM in
+  development, email and push are written to the log. Locally, Mailpit catches email at
+  http://localhost:8025 (`SMTP_HOST=localhost`, `SMTP_PORT=1025`).
+
+```bash
+curl -s localhost:4000/api/v1/users/me/notifications -H "Authorization: Bearer $MEMBER_TOKEN"
+curl -s -X PATCH localhost:4000/api/v1/gyms/$GYM_ID/notification-settings -H "Authorization: Bearer $TOKEN" \
+  -H 'Content-Type: application/json' -d '{"expiryReminderDays":[7,3,1],"staffDigest":"DAILY","checkInNotice":true}'
+curl -s -X POST localhost:4000/api/v1/users/me/notifications/push-devices -H "Authorization: Bearer $MEMBER_TOKEN" \
+  -H 'Content-Type: application/json' -d '{"token":"<FCM registration token>","platform":"ANDROID"}'
+```
+
 ## Authentication
 
 | Client                     | Access token (15 min)              | Refresh token (30 days, rotated on every use)                   |
@@ -422,6 +463,8 @@ All endpoints, request bodies and error codes are documented in Swagger at `/api
 | `npm run dev`                     | Development server with reload (tsx + pretty logs)  |
 | `npm run build`                   | `prisma generate` + compile to `dist/`              |
 | `npm start`                       | Run the compiled build (`NODE_ENV=production`)      |
+| `npm run worker`                  | Notification worker with reload (needs `REDIS_URL`) |
+| `npm run worker:start`            | Run the compiled notification worker                |
 | `npm run typecheck`               | `tsc --noEmit`                                      |
 | `npm run lint` / `lint:fix`       | ESLint (type-aware)                                 |
 | `npm run format` / `format:check` | Prettier                                            |
@@ -454,8 +497,10 @@ prisma.config.ts        Prisma CLI config
 src/
   app.ts                builds the Express app (no listen) - used by server and tests
   server.ts             HTTP entrypoint, graceful shutdown
+  worker.ts             notification worker entrypoint (BullMQ): delivery, sweep, reminders
   config/               env (Zod-validated), logger, database, cors, openapi, swagger
-  config/tenancy.ts     withTenant / withUserContext (RLS context), RLS role check
+  config/tenancy.ts     withTenant / withUserContext / withSystemTenant / withWorkerContext
+  config/redis.ts       Redis connections for BullMQ
   middlewares/          requestLogger, notFound, errorHandler, validate, rateLimiter,
                         authenticate, requireGymPermission, requirePlatformRole
   modules/              one folder per business module (routes, controller, service,
@@ -475,9 +520,11 @@ src/
     payments/           payments, refunds, voids, receipts, dues; member-app receipts
     expenses/           expense categories, expenses, petty-cash limit; pay-month rules
     payroll/            staff pay settings, monthly payroll, PT commission, payouts, my pay
+    notifications/      outbox, templates, delivery and retries, reminders and digests, gym
+                        settings and log, the inbox, preferences, push devices
     admin/              platform-admin endpoints
     index.ts            mounts module routers under /api/v1
-  integrations/         third-party adapters: mailer (log-only until the notifications phase)
+  integrations/         third-party adapters: mailer (SMTP), push (FCM HTTP v1); log fallbacks
   utils/                AppError classes, zod (OpenAPI-enabled), password, openapi, money (GST),
                         dates (calendar dates, time zones, plan end dates), paid-at (backdating)
 scripts/                create-admin.ts, create-app-db-user.ts

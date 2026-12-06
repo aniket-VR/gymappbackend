@@ -37,5 +37,6 @@ export async function resetDatabase(): Promise<void> {
                    membership_plans, membership_plan_branches,
                    members, member_subscriptions, subscription_freezes,
                    pt_packages, pt_credits, pt_sessions, check_ins, payments, receipt_sequences,
-                   expense_categories, expenses CASCADE`;
+                   expense_categories, expenses, gym_notification_settings, notifications,
+                   notification_deliveries, push_devices CASCADE`;
 }

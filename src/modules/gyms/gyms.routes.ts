@@ -5,6 +5,10 @@ import { validate } from '../../middlewares/validate.js';
 import { attendanceRouter } from '../attendance/attendance.routes.js';
 import { expenseCategoriesRouter, expensesRouter } from '../expenses/expenses.routes.js';
 import { membersRouter } from '../members/members.routes.js';
+import {
+  gymNotificationsRouter,
+  notificationSettingsRouter,
+} from '../notifications/notifications.routes.js';
 import { duesRouter, paymentsRouter } from '../payments/payments.routes.js';
 import {
   myPayRouter,
@@ -58,3 +62,5 @@ gymsRouter.use('/:gymId/expenses', expensesRouter);
 gymsRouter.use('/:gymId/payroll', payrollRouter);
 gymsRouter.use('/:gymId/pt-commission', ptCommissionRouter);
 gymsRouter.use('/:gymId/my-pay', myPayRouter);
+gymsRouter.use('/:gymId/notification-settings', notificationSettingsRouter);
+gymsRouter.use('/:gymId/notifications', gymNotificationsRouter);
