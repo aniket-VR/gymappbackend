@@ -4,10 +4,12 @@ import { disconnectDatabase, prisma } from '../../src/config/database.js';
 import type { Prisma } from '../../src/generated/prisma/client.js';
 import {
   isRowLevelSecurityEnforced,
+  withReportTenant,
   withTenant,
   withUserContext,
   withWorkerContext,
 } from '../../src/config/tenancy.js';
+import * as reports from '../../src/modules/reports/reports.repository.js';
 import { captureEmails } from '../setup/auth-helpers.js';
 import { databaseReachable, resetDatabase } from '../setup/db.js';
 import { createGym, createUser } from '../setup/gym-helpers.js';
@@ -851,6 +853,37 @@ describe.skipIf(!databaseReachable)('Row-Level Security (real PostgreSQL)', () =
       branches: await db.trainerBranch.count(),
     }));
     expect(fromB).toEqual({ profiles: 0, trainers: 0, branches: 0 });
+  });
+
+  it("report queries see nothing of another gym, even when given that gym's id", async () => {
+    const day = new Date().toISOString().slice(0, 10);
+    await withTenant({ gymId: gymB.gymId, userId: ownerA.id }, async (db) => {
+      const category = await db.expenseCategory.findFirstOrThrow({ where: { systemKey: null } });
+      await db.expense.create({
+        data: {
+          gymId: gymB.gymId,
+          branchId: gymB.branchId,
+          categoryId: category.id,
+          amountPaise: 5000,
+          method: 'CASH',
+          description: 'Rent',
+          paidAt: new Date(),
+          spentOn: new Date(`${day}T00:00:00.000Z`),
+        },
+      });
+    });
+    const range = { from: day, to: day };
+    const scopeB = { gymId: gymB.gymId, branchIds: null };
+    // Layer 1 bypassed on purpose: gym A's context, gym B's id in the SQL.
+    const fromA = await withReportTenant({ gymId: gymA.gymId, userId: ownerA.id }, async (db) => ({
+      expenses: await reports.expenseAggregates(db, scopeB, range, 'day', null),
+      branches: await reports.listBranches(db, gymB.gymId),
+    }));
+    expect(fromA).toEqual({ expenses: [], branches: [] });
+    const fromB = await withReportTenant({ gymId: gymB.gymId, userId: ownerA.id }, (db) =>
+      reports.expenseAggregates(db, scopeB, range, 'day', null),
+    );
+    expect(fromB.map((e) => e.amountPaise)).toEqual([5000]);
   });
 
   it('shows only the current gym, even when the query forgets to filter by gym', async () => {

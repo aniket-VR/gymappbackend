@@ -554,6 +554,8 @@ model Member {
   /// One member record per app account per gym (unlinked rows have NULL and do not clash).
   @@unique([gymId, userId])
   @@index([gymId, homeBranchId])
+  /// Reports (Phase 11): new members per period.
+  @@index([gymId, joinedOn])
   @@index([gymId, phone])
   @@index([gymId, fullName])
   @@index([userId])
@@ -618,6 +620,8 @@ model MemberSubscription {
   /// Target of payments' FK, so a payment's member always matches its sale's member.
   @@unique([gymId, id, memberId])
   @@index([gymId, memberId, startDate])
+  /// Reports (Phase 11): sales per period.
+  @@index([gymId, createdAt])
   @@index([gymId, endDate])
   @@index([gymId, planId])
   @@map("member_subscriptions")
@@ -766,6 +770,8 @@ model PtSession {
 
   @@index([gymId, creditId, sessionDate])
   @@index([gymId, trainerStaffId, sessionDate])
+  /// Reports (Phase 11): sessions per period across trainers.
+  @@index([gymId, sessionDate])
   @@index([gymId, memberId])
   @@map("pt_sessions")
 }

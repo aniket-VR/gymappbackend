@@ -17,6 +17,7 @@ import {
   staffPayRouter,
 } from '../payroll/payroll.routes.js';
 import { plansRouter } from '../plans/plans.routes.js';
+import { reportsRouter } from '../reports/reports.routes.js';
 import { myClientsRouter } from '../pt/my-clients.routes.js';
 import { ptCreditsRouter } from '../pt/pt-credits.routes.js';
 import { ptPackagesRouter } from '../pt/pt-packages.routes.js';
@@ -64,3 +65,4 @@ gymsRouter.use('/:gymId/pt-commission', ptCommissionRouter);
 gymsRouter.use('/:gymId/my-pay', myPayRouter);
 gymsRouter.use('/:gymId/notification-settings', notificationSettingsRouter);
 gymsRouter.use('/:gymId/notifications', gymNotificationsRouter);
+gymsRouter.use('/:gymId/reports', reportsRouter);

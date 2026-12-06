@@ -94,6 +94,7 @@ describe('role permissions', () => {
       'expenses:manage',
       'payroll:manage',
       'notifications:manage',
+      'reports:read',
     ] as const) {
       expect(GYM_ROLES.filter((role) => hasPermission(role, permission))).toEqual([
         'OWNER',
@@ -107,6 +108,7 @@ describe('role permissions', () => {
     expect(hasPermission('TRAINER', 'attendance:read')).toBe(false);
     expect(hasPermission('TRAINER', 'payments:read')).toBe(false);
     expect(hasPermission('TRAINER', 'expenses:read')).toBe(false);
+    expect(hasPermission('TRAINER', 'reports:read')).toBe(false);
   });
 });
 

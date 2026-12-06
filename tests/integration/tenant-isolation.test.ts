@@ -241,6 +241,16 @@ describe.skipIf(!databaseReachable)('tenant isolation (real PostgreSQL)', () => 
       ['get', `${g}/notification-settings`, undefined],
       ['patch', `${g}/notification-settings`, { checkInNotice: true }],
       ['get', `${g}/notifications`, undefined],
+      ['get', `${g}/reports/dashboard`, undefined],
+      ['get', `${g}/reports/collections`, undefined],
+      ['get', `${g}/reports/profit-and-loss`, undefined],
+      ['get', `${g}/reports/gst`, undefined],
+      ['get', `${g}/reports/memberships`, undefined],
+      ['get', `${g}/reports/plans`, undefined],
+      ['get', `${g}/reports/attendance`, undefined],
+      ['get', `${g}/reports/inactive-members`, undefined],
+      ['get', `${g}/reports/trainers`, undefined],
+      ['get', `${g}/reports/collections?branchId=${gymB.branchId}&format=csv`, undefined],
       [
         'post',
         `${g}/payroll/salary-payouts`,
@@ -356,6 +366,29 @@ describe.skipIf(!databaseReachable)('tenant isolation (real PostgreSQL)', () => 
     for (const [method, url] of endpoints()) {
       expect((await request(app)[method](url)).status).toBe(401);
     }
+  });
+
+  it("never counts gym B's money or members in gym A's reports", async () => {
+    const a = `/api/v1/gyms/${gymA.gymId}/reports`;
+    const collections = await request(app)
+      .get(`${a}/collections`)
+      .set('Authorization', ownerA.auth);
+    expect(collections.body).toMatchObject({
+      data: { totals: { collectedPaise: 0, payments: 0 } },
+    });
+    const dashboard = await request(app).get(`${a}/dashboard`).set('Authorization', ownerA.auth);
+    expect(dashboard.body).toMatchObject({
+      data: { members: { running: 0 }, dues: { sales: 0 }, expenses: { monthPaise: 0 } },
+    });
+    const viaBranch = await request(app)
+      .get(`${a}/collections?branchId=${gymB.branchId}`)
+      .set('Authorization', ownerA.auth);
+    expect(errorOf(viaBranch).code).toBe('INVALID_BRANCH');
+    // Gym B itself does see its payment.
+    const own = await request(app)
+      .get(`/api/v1/gyms/${gymB.gymId}/reports/collections`)
+      .set('Authorization', ownerB.auth);
+    expect(own.body).toMatchObject({ data: { totals: { collectedPaise: 1000, payments: 1 } } });
   });
 
   it("does not check gym B's members in at gym B's branch through gym A", async () => {

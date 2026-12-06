@@ -3,7 +3,7 @@
 Backend API for **GymConnect**, a multi-tenant gym management platform (modular monolith).
 Node.js · TypeScript (strict) · Express 5 · PostgreSQL · Prisma 7 · Zod · Pino · Swagger · Vitest.
 
-> **Status: Phase 10 (notifications).** Authentication (Phase 2); gyms, branches,
+> **Status: Phase 11 (reports).** Authentication (Phase 2); gyms, branches,
 > per-gym staff roles, central tenant authorization and PostgreSQL Row-Level Security (Phase 3);
 > staff HR profiles and a trainer directory (Phase 4); membership plans with GST (Phase 5);
 > members, subscriptions, freezes and the member app's "my memberships" (Phase 6a); PT packages,
@@ -11,7 +11,9 @@ Node.js · TypeScript (strict) · Express 5 · PostgreSQL · Prisma 7 · Zod · 
 > member check-in at the desk or by rotating QR code, with access rules and overrides (Phase 7);
 > payments, installments, dues, refunds and numbered GST receipts (Phase 8); expenses with
 > categories and a front-desk petty-cash limit, staff salaries and PT commission payouts (Phase 9);
-> notifications by email, push and in-app inbox, with reminders, digests and a queue (Phase 10).
+> notifications by email, push and in-app inbox, with reminders, digests and a queue (Phase 10);
+> owner/manager reports: dashboard, collections, profit and loss, GST, memberships and churn, plan
+> mix, attendance, inactive members and trainers, as JSON or CSV (Phase 11).
 
 ## Requirements
 
@@ -420,6 +422,43 @@ curl -s -X POST localhost:4000/api/v1/users/me/notifications/push-devices -H "Au
   -H 'Content-Type: application/json' -d '{"token":"<FCM registration token>","platform":"ANDROID"}'
 ```
 
+## Reports
+
+`GET /gyms/:gymId/reports/<name>`, permission `reports:read` (OWNER, MANAGER). Figures are computed
+live from the records (no snapshots), within the caller's branches; `?branchId=` narrows to one.
+
+| Report             | What it shows                                                                                                                      | CSV                   |
+| ------------------ | ---------------------------------------------------------------------------------------------------------------------------------- | --------------------- |
+| `dashboard`        | today and this month: collections, expenses, dues, running / frozen / expiring members, new members, sales, check-ins, PT sessions | -                     |
+| `collections`      | payments and refunds per period, method, branch, membership vs PT                                                                  | per period            |
+| `profit-and-loss`  | cash basis: income (net of refunds) minus expenses by category; also needs `payroll:manage`                                        | per period            |
+| `gst`              | output GST per rate and month (split exactly as on receipts), input GST from expenses                                              | month × rate          |
+| `memberships`      | new members, sales (new / renewal / returning), expiries (renewed / churned / pending), active members, renewal and churn rates    | per period            |
+| `plans`            | plans and PT packages sold, revenue and share                                                                                      | per item              |
+| `attendance`       | visits and distinct members per period, by weekday and local hour (heatmap), per branch                                            | per period            |
+| `inactive-members` | running, not frozen memberships with no visit for `days` (14) days, longest absent first                                           | all rows (max 10,000) |
+| `trainers`         | PT sessions, clients, assigned members, commission (null where you may not see pay)                                                | per trainer           |
+
+- **Dates:** `from`/`to` (YYYY-MM-DD, at most 366 days; default the month so far) are compared
+  with each record's local date (payment date, expense date, visit date...). "Today" is the chosen
+  branch's date, else that of the caller's first branch. `groupBy=day|week|month` (weeks start on
+  Monday; default by range length).
+- **Renewals:** a sale is a RENEWAL when it starts at most `graceDays` (30) days after the member's
+  previous subscription ended, otherwise RETURNING; a first subscription is NEW.
+- **Salaries:** managers do not see salary or commission paid to managers and owners in any report
+  (`payoutsIncluded: BELOW_YOUR_ROLE` in the profit and loss), as in the expense list.
+- **CSV:** `?format=csv` downloads a UTF-8 (BOM) file with amounts in rupees; text cells starting
+  with `= + - @` are prefixed with `'` so spreadsheets never run them as formulas.
+- **Safety:** each report runs in a read-only transaction with a 15-second statement timeout.
+  Measured on a laptop with 10,000 members, 129k subscriptions and 673k check-ins, a full year of
+  any report takes under 1.5 s.
+
+```bash
+curl -s "localhost:4000/api/v1/gyms/$GYM_ID/reports/dashboard" -H "Authorization: Bearer $TOKEN"
+curl -s "localhost:4000/api/v1/gyms/$GYM_ID/reports/memberships?from=2026-01-01&groupBy=month" -H "Authorization: Bearer $TOKEN"
+curl -s -OJ "localhost:4000/api/v1/gyms/$GYM_ID/reports/gst?from=2026-11-01&to=2026-11-30&format=csv" -H "Authorization: Bearer $TOKEN"
+```
+
 ## Authentication
 
 | Client                     | Access token (15 min)              | Refresh token (30 days, rotated on every use)                   |
@@ -499,7 +538,8 @@ src/
   server.ts             HTTP entrypoint, graceful shutdown
   worker.ts             notification worker entrypoint (BullMQ): delivery, sweep, reminders
   config/               env (Zod-validated), logger, database, cors, openapi, swagger
-  config/tenancy.ts     withTenant / withUserContext / withSystemTenant / withWorkerContext
+  config/tenancy.ts     withTenant / withUserContext / withSystemTenant / withWorkerContext /
+                        withReportTenant (read-only, statement timeout)
   config/redis.ts       Redis connections for BullMQ
   middlewares/          requestLogger, notFound, errorHandler, validate, rateLimiter,
                         authenticate, requireGymPermission, requirePlatformRole
@@ -522,11 +562,13 @@ src/
     payroll/            staff pay settings, monthly payroll, PT commission, payouts, my pay
     notifications/      outbox, templates, delivery and retries, reminders and digests, gym
                         settings and log, the inbox, preferences, push devices
+    reports/            live report queries (SQL aggregates), period rules, CSV columns
     admin/              platform-admin endpoints
     index.ts            mounts module routers under /api/v1
   integrations/         third-party adapters: mailer (SMTP), push (FCM HTTP v1); log fallbacks
   utils/                AppError classes, zod (OpenAPI-enabled), password, openapi, money (GST),
-                        dates (calendar dates, time zones, plan end dates), paid-at (backdating)
+                        dates (calendar dates, time zones, plan end dates), paid-at (backdating),
+                        csv (formula-injection-safe export)
 scripts/                create-admin.ts, create-app-db-user.ts
   types/                shared API response types
   generated/            Prisma client (git-ignored, created by `prisma generate`)

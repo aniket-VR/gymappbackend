@@ -70,6 +70,29 @@ export function withWorkerContext<T>(fn: (db: TenantDb) => Promise<T>): Promise<
   });
 }
 
+/** Longest a single report query may run before PostgreSQL cancels it. */
+export const REPORT_STATEMENT_TIMEOUT_MS = 15_000;
+
+/**
+ * Like withTenant, for reports: the transaction is READ ONLY (a report can never write, whatever
+ * its SQL), each statement is cancelled after REPORT_STATEMENT_TIMEOUT_MS, and the transaction
+ * may run longer than Prisma's 5-second default for interactive transactions.
+ */
+export function withReportTenant<T>(
+  scope: TenantScope,
+  fn: (db: TenantDb) => Promise<T>,
+): Promise<T> {
+  return prisma.$transaction(
+    async (tx) => {
+      // Must be the transaction's first statement.
+      await tx.$executeRaw`SET TRANSACTION READ ONLY`;
+      await tx.$queryRaw`SELECT set_config('statement_timeout', ${String(REPORT_STATEMENT_TIMEOUT_MS)}, true)`;
+      return fn(await setTenantContext(tx, scope));
+    },
+    { timeout: REPORT_STATEMENT_TIMEOUT_MS * 2, maxWait: 5_000 },
+  );
+}
+
 /**
  * True when the connected role is subject to Row-Level Security. A superuser or BYPASSRLS role
  * silently ignores every policy, so the server refuses to start with one in production.

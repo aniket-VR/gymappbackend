@@ -24,7 +24,7 @@ export const expenseNotFound = () => new NotFoundError('Expense not found', 'EXP
 const managesExpenses = (tenant: TenantContext) => hasPermission(tenant.role, 'expenses:manage');
 
 /** Roles whose payouts (salary, commission) the caller may see: those ranking below theirs. */
-const payoutRolesFor = (role: GymRole): GymRole[] =>
+export const payoutRolesFor = (role: GymRole): GymRole[] =>
   GYM_ROLES.filter((target) => canManageRole(role, target));
 
 /**
