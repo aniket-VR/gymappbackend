@@ -3,9 +3,11 @@ import { registerAdminDocs } from '../modules/admin/admin.docs.js';
 import { registerAttendanceDocs } from '../modules/attendance/attendance.docs.js';
 import { registerAuthDocs } from '../modules/auth/auth.docs.js';
 import { registerBillingDocs } from '../modules/billing/billing.docs.js';
+import { registerDiscoveryDocs } from '../modules/discovery/discovery.docs.js';
 import { registerExpensesDocs } from '../modules/expenses/expenses.docs.js';
 import { registerGymsDocs } from '../modules/gyms/gyms.docs.js';
 import { registerHealthDocs } from '../modules/health/health.docs.js';
+import { registerLeadsDocs } from '../modules/leads/leads.docs.js';
 import { registerMembersDocs } from '../modules/members/members.docs.js';
 import { registerNotificationsDocs } from '../modules/notifications/notifications.docs.js';
 import { registerPaymentsDocs } from '../modules/payments/payments.docs.js';
@@ -50,6 +52,8 @@ export function buildOpenApiDocument() {
   registerReportsDocs(registry);
   registerBillingDocs(registry);
   registerAdminDocs(registry);
+  registerDiscoveryDocs(registry);
+  registerLeadsDocs(registry);
 
   const document = new OpenApiGeneratorV31(registry.definitions).generateDocument({
     openapi: '3.1.0',

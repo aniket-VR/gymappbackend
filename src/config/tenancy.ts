@@ -91,6 +91,27 @@ export async function switchToGym(tx: TenantDb, gymId: string): Promise<TenantDb
   return setTenantContext(tx, { gymId, userId: null });
 }
 
+/** Longest a single anonymous discovery query may run before PostgreSQL cancels it. */
+export const PUBLIC_STATEMENT_TIMEOUT_MS = 3_000;
+
+/**
+ * Anonymous discovery context: no gym, no user, `app.public` on. Only the SELECT-only
+ * `public_read` policies honour it: published branch listings (their hours and featured plans),
+ * the active branches they describe and the active plans they show. The transaction is READ
+ * ONLY, so nothing can be written whatever the code does, and each statement is cancelled
+ * after PUBLIC_STATEMENT_TIMEOUT_MS.
+ */
+export function withPublicContext<T>(fn: (db: TenantDb) => Promise<T>): Promise<T> {
+  return prisma.$transaction(async (tx) => {
+    // Must be the transaction's first statement.
+    await tx.$executeRaw`SET TRANSACTION READ ONLY`;
+    // Anonymous callers: a slow search is cancelled rather than tying up a connection.
+    await tx.$queryRaw`SELECT set_config('statement_timeout', ${String(PUBLIC_STATEMENT_TIMEOUT_MS)}, true),
+                              set_config('app.public', 'on', true)`;
+    return fn(await setTenantContext(tx, { gymId: null, userId: null }));
+  });
+}
+
 /** Longest a single report query may run before PostgreSQL cancels it. */
 export const REPORT_STATEMENT_TIMEOUT_MS = 15_000;
 

@@ -4,7 +4,9 @@ import { requireGymPermission } from '../../middlewares/requireGymPermission.js'
 import { validate } from '../../middlewares/validate.js';
 import { attendanceRouter } from '../attendance/attendance.routes.js';
 import { billingRouter } from '../billing/billing.routes.js';
+import { listingRouter } from '../discovery/discovery.routes.js';
 import { expenseCategoriesRouter, expensesRouter } from '../expenses/expenses.routes.js';
+import { leadsRouter } from '../leads/leads.routes.js';
 import { membersRouter } from '../members/members.routes.js';
 import {
   gymNotificationsRouter,
@@ -46,6 +48,8 @@ gymsRouter.patch(
   validate({ body: updateGymBodySchema }),
   gymsController.updateGym,
 );
+// Before the branches router, which would otherwise not match the deeper path.
+gymsRouter.use('/:gymId/branches/:branchId/listing', listingRouter);
 gymsRouter.use('/:gymId/branches', branchesRouter);
 gymsRouter.use('/:gymId/staff/:staffId/trainer-profile', trainerProfileRouter);
 gymsRouter.use('/:gymId/staff/:staffId/pay', staffPayRouter);
@@ -69,3 +73,4 @@ gymsRouter.use('/:gymId/notification-settings', notificationSettingsRouter);
 gymsRouter.use('/:gymId/notifications', gymNotificationsRouter);
 gymsRouter.use('/:gymId/reports', reportsRouter);
 gymsRouter.use('/:gymId/billing', billingRouter);
+gymsRouter.use('/:gymId/leads', leadsRouter);

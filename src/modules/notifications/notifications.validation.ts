@@ -15,6 +15,7 @@ export const notificationTypeSchema = z
     'PLATFORM_INVOICE',
     'PLATFORM_PAYMENT',
     'PLATFORM_BILLING_ALERT',
+    'LEAD_RECEIVED',
   ])
   .openapi('NotificationType');
 export const staffDigestSchema = z

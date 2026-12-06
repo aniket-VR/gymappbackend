@@ -176,6 +176,30 @@ export function staffDigest(input: {
   };
 }
 
+/**
+ * To the branch's owners and managers: someone found the branch through discovery. Only what
+ * the person typed in the form; the staff member opens the lead for their contact details.
+ */
+export function leadReceived(input: {
+  gymId: string;
+  branchName: string;
+  leadId: string;
+  kind: 'ENQUIRY' | 'TRIAL_VISIT';
+  fullName: string;
+  preferredDate: CalendarDate | null;
+}): NotificationContent {
+  const what =
+    input.kind === 'TRIAL_VISIT' && input.preferredDate
+      ? `a free trial visit on ${formatDate(input.preferredDate)}`
+      : 'information';
+  return {
+    type: 'LEAD_RECEIVED',
+    title: clip(`New enquiry for ${input.branchName}`, 150),
+    body: `${clip(input.fullName, 100)} asked for ${what} at ${input.branchName}. Open Leads to reply.`,
+    data: { gymId: input.gymId, leadId: input.leadId },
+  };
+}
+
 /** The email for a notification: the same words, plus how to stop optional ones. */
 export function emailText(
   content: { type: NotificationType; body: string },

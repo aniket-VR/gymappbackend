@@ -33,6 +33,7 @@ export const TYPE_CHANNELS: Record<NotificationType, readonly NotificationChanne
   PLATFORM_INVOICE: ['EMAIL'],
   PLATFORM_PAYMENT: ['EMAIL'],
   PLATFORM_BILLING_ALERT: ['EMAIL'],
+  LEAD_RECEIVED: ['EMAIL', 'PUSH'],
 };
 
 /** Notifications from GymConnect itself to a gym's owners (about the gym's subscription). */

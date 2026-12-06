@@ -37,6 +37,25 @@ describe('role permissions', () => {
     expect(GYM_ROLES.filter((role) => hasPermission(role, 'billing:manage'))).toEqual(['OWNER']);
   });
 
+  it('lets OWNER and MANAGER publish listings, and the desk work leads', () => {
+    expect(GYM_ROLES.filter((role) => hasPermission(role, 'listings:manage'))).toEqual([
+      'OWNER',
+      'MANAGER',
+    ]);
+    for (const permission of ['leads:read', 'leads:manage'] as const) {
+      expect(GYM_ROLES.filter((role) => hasPermission(role, permission))).toEqual([
+        'OWNER',
+        'MANAGER',
+        'RECEPTIONIST',
+      ]);
+    }
+    // Converting a lead creates a member: every role that works leads may also add members.
+    for (const role of GYM_ROLES) {
+      if (hasPermission(role, 'leads:manage'))
+        expect(hasPermission(role, 'members:write')).toBe(true);
+    }
+  });
+
   it('keeps employment details (staff:hr) to OWNER and MANAGER', () => {
     expect(GYM_ROLES.filter((role) => hasPermission(role, 'staff:hr'))).toEqual([
       'OWNER',

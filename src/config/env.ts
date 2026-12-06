@@ -72,6 +72,11 @@ const envSchema = z
     AUTH_RATE_LIMIT_MAX: z.coerce.number().int().positive().default(20),
     // Requests allowed per IP per RATE_LIMIT_WINDOW_MS on endpoints that send email.
     EMAIL_RATE_LIMIT_MAX: z.coerce.number().int().positive().default(5),
+    // --- Gym discovery (Phase 13) ---
+    // Anonymous discovery requests (search, listing pages) per IP per RATE_LIMIT_WINDOW_MS.
+    DISCOVERY_RATE_LIMIT_MAX: z.coerce.number().int().positive().default(300),
+    // Enquiries / trial requests a signed-in user may send per hour (all gyms together).
+    ENQUIRY_RATE_LIMIT_MAX: z.coerce.number().int().positive().default(10),
     // Web page that receives password-reset and email-verification links.
     APP_WEB_URL: originSchema.default('http://localhost:5173'),
 

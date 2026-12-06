@@ -121,6 +121,9 @@ model User {
   platformInvoicesVoided      PlatformInvoice[]         @relation("PlatformInvoiceVoidedBy")
   platformPlanRequests        PlatformPlanRequest[]     @relation("PlatformPlanRequestedBy")
   platformPlanRequestsHandled PlatformPlanRequest[]     @relation("PlatformPlanRequestHandledBy")
+  listingsUpdated             BranchListing[]           @relation("ListingUpdatedBy")
+  enquiries                   Lead[]                    @relation("LeadUser")
+  leadsHandled                Lead[]                    @relation("LeadHandledBy")
 
   @@map("users")
 }
@@ -230,6 +233,8 @@ model Gym {
   platformSubscription PlatformSubscription?
   platformInvoices     PlatformInvoice[]
   platformPlanRequests PlatformPlanRequest[]
+  listings             BranchListing[]
+  leads                Lead[]
 
   @@index([status])
   @@index([createdById])
@@ -265,6 +270,8 @@ model GymBranch {
   checkIns        CheckIn[]
   payments        Payment[]
   expenses        Expense[]
+  listing         BranchListing?
+  leads           Lead[]
 
   /// Target of composite foreign keys, so child rows cannot point at another gym's branch.
   @@unique([gymId, id])
@@ -469,6 +476,7 @@ model MembershipPlan {
   gym           Gym                    @relation(fields: [gymId], references: [id], onDelete: Restrict)
   branches      MembershipPlanBranch[]
   subscriptions MemberSubscription[]
+  listings      BranchListingPlan[]
 
   @@unique([gymId, id])
   @@unique([gymId, name])
@@ -556,6 +564,7 @@ model Member {
   checkIns        CheckIn[]
   payments        Payment[]
   notifications   Notification[]
+  leads           Lead[]
 
   @@unique([gymId, id])
   @@unique([gymId, memberNumber])
@@ -1027,6 +1036,8 @@ enum NotificationType {
   PLATFORM_INVOICE
   PLATFORM_PAYMENT
   PLATFORM_BILLING_ALERT
+  /// Phase 13, to owners and managers of the branch: a new enquiry or trial request.
+  LEAD_RECEIVED
 
   @@map("notification_type")
 }
@@ -1363,4 +1374,173 @@ model PlatformPlanRequest {
   @@index([planId])
   @@index([invoiceId])
   @@map("platform_plan_requests")
+}
+
+// =============================================================================================
+// Phase 13: gym discovery (public branch listings) and leads (enquiries, trial requests)
+// =============================================================================================
+
+enum Amenity {
+  AIR_CONDITIONING
+  PARKING
+  SHOWERS
+  LOCKERS
+  CHANGING_ROOMS
+  CARDIO
+  FREE_WEIGHTS
+  MACHINES
+  PERSONAL_TRAINING
+  GROUP_CLASSES
+  YOGA
+  ZUMBA
+  CROSSFIT
+  MARTIAL_ARTS
+  SWIMMING_POOL
+  SAUNA
+  STEAM_ROOM
+  CAFE
+  WIFI
+  DRINKING_WATER
+  WHEELCHAIR_ACCESS
+
+  @@map("amenity")
+}
+
+/// Who the branch admits.
+enum ListingAudience {
+  ALL
+  WOMEN_ONLY
+  MEN_ONLY
+
+  @@map("listing_audience")
+}
+
+/// A branch's public profile for discovery. Opt-in: invisible until published.
+/// RLS: the gym's rows in its context; in the public context, published listings only (read).
+model BranchListing {
+  id           String          @id @default(uuid(7)) @db.Uuid
+  gymId        String          @map("gym_id") @db.Uuid
+  branchId     String          @map("branch_id") @db.Uuid
+  /// Public URL handle, e.g. "iron-temple-kothrud" (CHECK-constrained format).
+  slug         String          @unique @db.VarChar(80)
+  isPublished  Boolean         @default(false) @map("is_published")
+  publishedAt  DateTime?       @map("published_at") @db.Timestamptz(3)
+  headline     String?         @db.VarChar(120)
+  description  String?         @db.VarChar(2000)
+  /// Neighbourhood shown and searched, e.g. "Kothrud".
+  locality     String?         @db.VarChar(100)
+  amenities    Amenity[]       @default([])
+  audience     ListingAudience @default(ALL)
+  contactPhone String?         @map("contact_phone") @db.VarChar(16)
+  contactEmail String?         @map("contact_email") @db.VarChar(254)
+  websiteUrl   String?         @map("website_url") @db.VarChar(500)
+  /// https URLs of photos hosted elsewhere (at most 10).
+  photoUrls    String[]        @default([]) @map("photo_urls")
+  /// Map pin (WGS84). Both or neither; needed for "near me" search.
+  latitude     Float?
+  longitude    Float?
+  updatedById  String?         @map("updated_by_id") @db.Uuid
+  createdAt    DateTime        @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt    DateTime        @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  gym       Gym                  @relation(fields: [gymId], references: [id], onDelete: Restrict)
+  branch    GymBranch            @relation(fields: [gymId, branchId], references: [gymId, id], onDelete: Restrict)
+  updatedBy User?                @relation("ListingUpdatedBy", fields: [updatedById], references: [id], onDelete: SetNull)
+  hours     BranchListingHours[]
+  plans     BranchListingPlan[]
+  leads     Lead[]
+
+  @@unique([gymId, id])
+  @@unique([gymId, branchId])
+  @@index([isPublished, latitude, longitude])
+  @@map("branch_listings")
+}
+
+/// Opening hours: one row per open interval, in minutes after local midnight (branch time zone).
+/// RLS: as branch_listings.
+model BranchListingHours {
+  id           String @id @default(uuid(7)) @db.Uuid
+  gymId        String @map("gym_id") @db.Uuid
+  listingId    String @map("listing_id") @db.Uuid
+  /// ISO weekday: Monday 1 ... Sunday 7.
+  weekday      Int    @db.SmallInt
+  opensMinute  Int    @map("opens_minute") @db.SmallInt
+  /// Exclusive; 1440 = midnight at the end of the day.
+  closesMinute Int    @map("closes_minute") @db.SmallInt
+
+  listing BranchListing @relation(fields: [gymId, listingId], references: [gymId, id], onDelete: Cascade)
+
+  @@index([gymId, listingId, weekday])
+  @@map("branch_listing_hours")
+}
+
+/// Plans shown with their prices on a listing. RLS: as branch_listings.
+model BranchListingPlan {
+  gymId     String @map("gym_id") @db.Uuid
+  listingId String @map("listing_id") @db.Uuid
+  planId    String @map("plan_id") @db.Uuid
+
+  listing BranchListing  @relation(fields: [gymId, listingId], references: [gymId, id], onDelete: Cascade)
+  plan    MembershipPlan @relation(fields: [gymId, planId], references: [gymId, id], onDelete: Restrict)
+
+  @@id([listingId, planId])
+  @@index([gymId, planId])
+  @@map("branch_listing_plans")
+}
+
+enum LeadKind {
+  ENQUIRY
+  TRIAL_VISIT
+
+  @@map("lead_kind")
+}
+
+enum LeadStatus {
+  NEW
+  CONTACTED
+  CONVERTED
+  CLOSED
+
+  @@map("lead_status")
+}
+
+/// An enquiry or free-trial request from a signed-in user to a branch, worked by the desk.
+/// RLS: the gym's rows in its context; with only app.user_id set, the user's own (read).
+model Lead {
+  id            String     @id @default(uuid(7)) @db.Uuid
+  gymId         String     @map("gym_id") @db.Uuid
+  branchId      String     @map("branch_id") @db.Uuid
+  listingId     String?    @map("listing_id") @db.Uuid
+  userId        String?    @map("user_id") @db.Uuid
+  kind          LeadKind
+  fullName      String     @map("full_name") @db.VarChar(100)
+  /// E.164.
+  phone         String     @db.VarChar(16)
+  email         String?    @db.VarChar(254)
+  message       String?    @db.VarChar(1000)
+  /// Trial visits: the day the person would like to come (branch's local date).
+  preferredDate DateTime?  @map("preferred_date") @db.Date
+  status        LeadStatus @default(NEW)
+  /// Staff-only note about the latest status change.
+  statusNote    String?    @map("status_note") @db.VarChar(500)
+  memberId      String?    @map("member_id") @db.Uuid
+  handledById   String?    @map("handled_by_id") @db.Uuid
+  contactedAt   DateTime?  @map("contacted_at") @db.Timestamptz(3)
+  closedAt      DateTime?  @map("closed_at") @db.Timestamptz(3)
+  createdAt     DateTime   @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt     DateTime   @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  gym       Gym            @relation(fields: [gymId], references: [id], onDelete: Restrict)
+  branch    GymBranch      @relation(fields: [gymId, branchId], references: [gymId, id], onDelete: Restrict)
+  listing   BranchListing? @relation(fields: [gymId, listingId], references: [gymId, id], onDelete: Restrict)
+  /// Composite FK: only checked when memberId is set; never another gym's member.
+  member    Member?        @relation(fields: [gymId, memberId], references: [gymId, id], onDelete: Restrict)
+  user      User?          @relation("LeadUser", fields: [userId], references: [id], onDelete: SetNull)
+  handledBy User?          @relation("LeadHandledBy", fields: [handledById], references: [id], onDelete: SetNull)
+
+  @@index([gymId, status, createdAt])
+  @@index([gymId, branchId, createdAt])
+  @@index([gymId, memberId])
+  @@index([userId, createdAt])
+  @@map("leads")
 }

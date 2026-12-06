@@ -3,7 +3,7 @@
 Backend API for **GymConnect**, a multi-tenant gym management platform (modular monolith).
 Node.js · TypeScript (strict) · Express 5 · PostgreSQL · Prisma 7 · Zod · Pino · Swagger · Vitest.
 
-> **Status: Phase 12 (platform subscriptions).** Authentication (Phase 2); gyms, branches,
+> **Status: Phase 13 (gym discovery and leads).** Authentication (Phase 2); gyms, branches,
 > per-gym staff roles, central tenant authorization and PostgreSQL Row-Level Security (Phase 3);
 > staff HR profiles and a trainer directory (Phase 4); membership plans with GST (Phase 5);
 > members, subscriptions, freezes and the member app's "my memberships" (Phase 6a); PT packages,
@@ -15,7 +15,8 @@ Node.js · TypeScript (strict) · Express 5 · PostgreSQL · Prisma 7 · Zod · 
 > owner/manager reports: dashboard, collections, profit and loss, GST, memberships and churn, plan
 > mix, attendance, inactive members and trainers, as JSON or CSV (Phase 11); what gyms pay
 > GymConnect: tiers with limits and features, free trial, GST invoices paid offline, grace and
-> read-only after a lapse (Phase 12).
+> read-only after a lapse (Phase 12); public gym discovery (search by text, city, distance and
+> filters on opt-in branch listings), enquiries and trial requests, and a leads inbox (Phase 13).
 
 ## Requirements
 
@@ -514,6 +515,68 @@ curl -s -X POST "localhost:4000/api/v1/admin/platform-invoices/$INVOICE_ID/payme
   -H 'Content-Type: application/json' -d '{"method":"BANK_TRANSFER","reference":"NEFT-42"}'
 ```
 
+## Gym discovery and leads
+
+People find gyms **without logging in**, and signed-in users send an **enquiry** or ask for a
+**free trial visit**. The desk works them in a **leads** inbox and can turn one into a member.
+
+- **Opt-in listing per branch.** OWNER/MANAGER (`listings:manage`, within their branches) save a
+  draft: headline, description, locality, amenities, audience (all / women only / men only),
+  contact phone, email, website, up to 10 https photo URLs (hosted elsewhere), a map pin, opening
+  hours (`HH:MM`, several intervals a day, `24:00` = midnight, no overlaps) and featured plans
+  (ACTIVE, sold at the branch). **Nothing is public until published.** Publishing needs a
+  description and an active branch. Changes to a published listing are live at once.
+- **What becomes public:** the listing, the branch's name and address, the gym's name, and the
+  featured plans' public terms (price, duration, admission fee, sessions). **Never** staff,
+  members, other plans or any figures. Inactive branches, suspended gyms and archived plans drop
+  out automatically.
+- **Search** (`GET /discover/listings`): text (gym/branch name, locality, headline), `city`,
+  near me (`lat`, `lng`, `radiusKm` ≤ 50; nearest first, no PostGIS: a bounding box, then the
+  exact great-circle distance), `amenities` (all of them), `audience`, `openNow` (each branch's
+  own time zone), and featured-plan price (`minPricePaise`/`maxPricePaise`). Public responses
+  carry `Cache-Control: public, max-age=60` and are rate limited per IP
+  (`DISCOVERY_RATE_LIMIT_MAX`).
+- **Enquiries** need a verified email; at most `ENQUIRY_RATE_LIMIT_MAX` an hour per account and
+  one open enquiry per branch. The gym is the one owning the listing's slug, found on the
+  server. A read-only gym (lapsed subscription) still shows its page but answers
+  `409 ENQUIRIES_PAUSED`. The branch's owners and managers are notified (`LEAD_RECEIVED`, email
+  and push; no contact details in the message).
+- **Leads** (`leads:read` / `leads:manage`: OWNER, MANAGER, RECEPTIONIST, within their
+  branches): `NEW → CONTACTED → CLOSED`, a closed lead can be reopened; **convert** marks it as
+  an existing member or creates a member from the lead (linked to the enquirer's app account).
+  Staff notes are never shown to the person. Leads are closed, never deleted.
+- **Isolation:** anonymous queries run in a separate public context: a read-only transaction
+  with a 3 s statement timeout, where only SELECT-only `public_read` policies apply (published
+  listings and what they show). Leads are under tenant RLS; a user's own context reads only their
+  own enquiries.
+
+| Who        | Endpoint                                                                               |
+| ---------- | -------------------------------------------------------------------------------------- |
+| anyone     | `GET /discover/listings`, `GET /discover/listings/:slug`, `GET /discover/cities`       |
+| signed in  | `POST /discover/listings/:slug/enquiries`                                              |
+| signed in  | `GET /users/me/enquiries`, `POST /users/me/enquiries/:leadId/withdraw`                 |
+| OWNER, MGR | `GET/PUT /gyms/:gymId/branches/:branchId/listing`, `POST .../publish`, `.../unpublish` |
+| desk       | `GET /gyms/:gymId/leads[/:leadId]`, `PATCH .../:leadId`, `POST .../:leadId/convert`    |
+
+```bash
+# Owner: describe the branch, then publish it
+curl -s -X PUT "localhost:4000/api/v1/gyms/$GYM_ID/branches/$BRANCH_ID/listing" -H "Authorization: Bearer $TOKEN" \
+  -H 'Content-Type: application/json' -d '{"description":"Strength gym with certified coaches","locality":"Kothrud",
+  "amenities":["PARKING","SHOWERS"],"location":{"latitude":18.5074,"longitude":73.8077},
+  "hours":[{"weekday":1,"opens":"06:00","closes":"22:00"}],"featuredPlanIds":["'$PLAN_ID'"]}'
+curl -s -X POST "localhost:4000/api/v1/gyms/$GYM_ID/branches/$BRANCH_ID/listing/publish" -H "Authorization: Bearer $TOKEN"
+# Anyone: gyms with parking within 5 km, open now
+curl -s "localhost:4000/api/v1/discover/listings?lat=18.51&lng=73.81&radiusKm=5&amenities=PARKING&openNow=true"
+# Signed-in user: ask for a trial visit
+curl -s -X POST "localhost:4000/api/v1/discover/listings/$SLUG/enquiries" -H "Authorization: Bearer $USER_TOKEN" \
+  -H 'Content-Type: application/json' -d '{"kind":"TRIAL_VISIT","fullName":"Asha Patil","phone":"+919876543210","preferredDate":"2026-12-10"}'
+# Desk: mark contacted, then convert into a new member
+curl -s -X PATCH "localhost:4000/api/v1/gyms/$GYM_ID/leads/$LEAD_ID" -H "Authorization: Bearer $TOKEN" \
+  -H 'Content-Type: application/json' -d '{"status":"CONTACTED","note":"Coming Saturday"}'
+curl -s -X POST "localhost:4000/api/v1/gyms/$GYM_ID/leads/$LEAD_ID/convert" -H "Authorization: Bearer $TOKEN" \
+  -H 'Content-Type: application/json' -d '{}'
+```
+
 ## Authentication
 
 | Client                     | Access token (15 min)              | Refresh token (30 days, rotated on every use)                   |
@@ -594,7 +657,8 @@ src/
   worker.ts             worker entrypoint (BullMQ): delivery, sweep, reminders, platform billing
   config/               env (Zod-validated), logger, database, cors, openapi, swagger
   config/tenancy.ts     withTenant / withUserContext / withSystemTenant / withWorkerContext /
-                        withReportTenant (read-only, statement timeout) / withPlatformContext
+                        withReportTenant (read-only, statement timeout) / withPlatformContext /
+                        withPublicContext (anonymous discovery: read-only, published listings)
   config/redis.ts       Redis connections for BullMQ
   middlewares/          requestLogger, notFound, errorHandler, validate, rateLimiter,
                         authenticate, requireGymPermission, requirePlatformRole
@@ -620,6 +684,10 @@ src/
     reports/            live report queries (SQL aggregates), period rules, CSV columns
     billing/            platform subscriptions: tiers, entitlement (status, limits, features),
                         invoices, tier requests, admin side, worker renewals and alerts
+    discovery/          public branch listings: owner side, search (text, city, near me,
+                        filters), listing pages; hours / distance rules in *.rules.ts
+    leads/              enquiries and trial requests, the desk's leads inbox, conversion,
+                        "my enquiries"
     admin/              platform-admin endpoints
     index.ts            mounts module routers under /api/v1
   integrations/         third-party adapters: mailer (SMTP), push (FCM HTTP v1); log fallbacks

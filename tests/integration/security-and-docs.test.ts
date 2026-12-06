@@ -215,9 +215,34 @@ describe('Swagger / OpenAPI', () => {
       ['/api/v1/admin/platform-invoices/{invoiceId}/void', 'post'],
       ['/api/v1/admin/platform-plan-requests', 'get'],
       ['/api/v1/admin/platform-plan-requests/{requestId}/decline', 'post'],
+      ['/api/v1/gyms/{gymId}/branches/{branchId}/listing', 'get'],
+      ['/api/v1/gyms/{gymId}/branches/{branchId}/listing', 'put'],
+      ['/api/v1/gyms/{gymId}/branches/{branchId}/listing/publish', 'post'],
+      ['/api/v1/gyms/{gymId}/branches/{branchId}/listing/unpublish', 'post'],
+      ['/api/v1/gyms/{gymId}/leads', 'get'],
+      ['/api/v1/gyms/{gymId}/leads/{leadId}', 'get'],
+      ['/api/v1/gyms/{gymId}/leads/{leadId}', 'patch'],
+      ['/api/v1/gyms/{gymId}/leads/{leadId}/convert', 'post'],
+      ['/api/v1/users/me/enquiries', 'get'],
+      ['/api/v1/users/me/enquiries/{leadId}/withdraw', 'post'],
+      ['/api/v1/discover/listings/{slug}/enquiries', 'post'],
     ];
     for (const [path, method] of expected) {
       expect(paths[path]?.[method]?.security, `${method} ${path}`).toEqual([{ bearerAuth: [] }]);
+    }
+  });
+
+  it('documents public discovery without authentication', async () => {
+    const res = await request(app).get('/api-docs.json');
+    const paths = (res.body as { paths: Record<string, Record<string, { security?: unknown }>> })
+      .paths;
+    for (const path of [
+      '/api/v1/discover/listings',
+      '/api/v1/discover/listings/{slug}',
+      '/api/v1/discover/cities',
+    ]) {
+      expect(paths[path]?.['get'], path).toBeDefined();
+      expect(paths[path]?.['get']?.security, path).toBeUndefined();
     }
   });
 

@@ -42,5 +42,6 @@ export async function resetDatabase(): Promise<void> {
                    expense_categories, expenses, gym_notification_settings, notifications,
                    notification_deliveries, push_devices,
                    platform_subscriptions, platform_invoices, platform_plan_requests,
-                   platform_invoice_sequences CASCADE`;
+                   platform_invoice_sequences,
+                   branch_listings, branch_listing_hours, branch_listing_plans, leads CASCADE`;
 }

@@ -7,6 +7,7 @@ import {
   withReportTenant,
   withTenant,
   withPlatformContext,
+  withPublicContext,
   withUserContext,
   withWorkerContext,
 } from '../../src/config/tenancy.js';
@@ -750,6 +751,253 @@ describe.skipIf(!databaseReachable)('Row-Level Security (real PostgreSQL)', () =
     await expect(
       prisma.platformPlan.update({ where: { id: plan.id }, data: { isTrialDefault: true } }),
     ).rejects.toThrow();
+  });
+
+  it('the public context reads published listings only, nothing else of a gym, and never writes', async () => {
+    const asA = { gymId: gymA.gymId, userId: ownerA.id };
+    const plan = await withTenant(asA, (db) =>
+      db.membershipPlan.create({
+        data: {
+          gymId: gymA.gymId,
+          name: 'Monthly',
+          durationValue: 1,
+          durationUnit: 'MONTH',
+          pricePaise: 100000,
+        },
+      }),
+    );
+    const hidden = await withTenant(asA, (db) =>
+      db.membershipPlan.create({
+        data: {
+          gymId: gymA.gymId,
+          name: 'Staff only',
+          durationValue: 1,
+          durationUnit: 'MONTH',
+          pricePaise: 1,
+        },
+      }),
+    );
+    const listing = await withTenant(asA, async (db) => {
+      const created = await db.branchListing.create({
+        data: {
+          gymId: gymA.gymId,
+          branchId: gymA.branchId,
+          slug: 'gym-a-main',
+          description: 'Gym A',
+        },
+      });
+      await db.branchListingHours.create({
+        data: {
+          gymId: gymA.gymId,
+          listingId: created.id,
+          weekday: 1,
+          opensMinute: 0,
+          closesMinute: 60,
+        },
+      });
+      await db.branchListingPlan.create({
+        data: { gymId: gymA.gymId, listingId: created.id, planId: plan.id },
+      });
+      await db.member.create({
+        data: {
+          gymId: gymA.gymId,
+          memberNumber: 1,
+          homeBranchId: gymA.branchId,
+          fullName: 'Hidden Member',
+          phone: '+919800000001',
+          joinedOn: new Date('2026-01-01'),
+        },
+      });
+      return created;
+    });
+    // Gym B's listing stays a draft.
+    await withTenant({ gymId: gymB.gymId, userId: ownerA.id }, (db) =>
+      db.branchListing.create({
+        data: { gymId: gymB.gymId, branchId: gymB.branchId, slug: 'gym-b-main', description: 'B' },
+      }),
+    );
+    const counts = () =>
+      withPublicContext(async (db) => ({
+        listings: await db.branchListing.count(),
+        hours: await db.branchListingHours.count(),
+        featured: await db.branchListingPlan.count(),
+        branches: await db.gymBranch.count(),
+        plans: await db.membershipPlan.count(),
+        members: await db.member.count(),
+        staff: await db.gymStaff.count(),
+        leads: await db.lead.count(),
+        payments: await db.payment.count(),
+      }));
+    const none = {
+      listings: 0,
+      hours: 0,
+      featured: 0,
+      branches: 0,
+      plans: 0,
+      members: 0,
+      staff: 0,
+      leads: 0,
+      payments: 0,
+    };
+    expect(await counts()).toEqual(none);
+    // Bounded: a runaway anonymous query is cancelled.
+    const settings = await withPublicContext(
+      (db) =>
+        db.$queryRaw<{ timeout: string; readOnly: string }[]>`
+        SELECT current_setting('statement_timeout') AS timeout,
+               current_setting('transaction_read_only') AS "readOnly"`,
+    );
+    expect(settings).toEqual([{ timeout: '3s', readOnly: 'on' }]);
+
+    await withTenant(asA, (db) =>
+      db.branchListing.update({
+        where: { id: listing.id },
+        data: { isPublished: true, publishedAt: new Date() },
+      }),
+    );
+    expect(await counts()).toEqual({
+      ...none,
+      listings: 1,
+      hours: 1,
+      featured: 1,
+      branches: 1,
+      plans: 1,
+    });
+    // Only the featured plan, never the gym's other plans.
+    expect(
+      await withPublicContext((db) => db.membershipPlan.findUnique({ where: { id: hidden.id } })),
+    ).toBeNull();
+
+    // Read-only transaction, and no policy allows writes anyway.
+    await expect(
+      withPublicContext((db) => db.branchListing.updateMany({ data: { description: 'Defaced' } })),
+    ).rejects.toThrow();
+    await expect(
+      withPublicContext((db) =>
+        db.lead.create({
+          data: {
+            gymId: gymA.gymId,
+            branchId: gymA.branchId,
+            kind: 'ENQUIRY',
+            fullName: 'Spammer',
+            phone: '+919800000002',
+          },
+        }),
+      ),
+    ).rejects.toThrow();
+    // The flag means nothing together with a gym context: tenant isolation still applies.
+    const mixed = await withTenant({ gymId: gymB.gymId, userId: ownerA.id }, async (db) => {
+      await db.$queryRaw`SELECT set_config('app.public', 'on', true)`;
+      return db.branchListing.count();
+    });
+    expect(mixed).toBe(1); // gym B's own draft only
+    // Archived featured plans and inactive branches disappear from the public context.
+    await withTenant(asA, (db) =>
+      db.membershipPlan.update({ where: { id: plan.id }, data: { status: 'ARCHIVED' } }),
+    );
+    await withTenant(asA, (db) =>
+      db.gymBranch.update({ where: { id: gymA.branchId }, data: { isActive: false } }),
+    );
+    expect(await counts()).toEqual({ ...none, listings: 1, hours: 1, featured: 1 });
+  });
+
+  it('isolates leads between gyms; the enquirer reads their own, read-only; leads are never deleted', async () => {
+    const person = await createUser(app);
+    const lead = await withTenant({ gymId: gymA.gymId, userId: person.id }, (db) =>
+      db.lead.create({
+        data: {
+          gymId: gymA.gymId,
+          branchId: gymA.branchId,
+          userId: person.id,
+          kind: 'ENQUIRY',
+          fullName: 'Asha Patil',
+          phone: '+919800000003',
+        },
+      }),
+    );
+    expect(
+      await withTenant({ gymId: gymB.gymId, userId: ownerA.id }, (db) => db.lead.count()),
+    ).toBe(0);
+    await expect(
+      withTenant({ gymId: gymB.gymId, userId: ownerA.id }, (db) =>
+        db.lead.create({
+          data: {
+            gymId: gymA.gymId,
+            branchId: gymA.branchId,
+            kind: 'ENQUIRY',
+            fullName: 'Cross gym',
+            phone: '+919800000004',
+          },
+        }),
+      ),
+    ).rejects.toThrow();
+    const self = await withUserContext(person.id, async (db) => ({
+      seen: await db.lead.count(),
+      changed: (await db.lead.updateMany({ data: { status: 'CLOSED', closedAt: new Date() } }))
+        .count,
+    }));
+    expect(self).toEqual({ seen: 1, changed: 0 });
+    expect(await withUserContext(ownerA.id, (db) => db.lead.count())).toBe(0);
+    await expect(
+      withTenant({ gymId: gymA.gymId, userId: ownerA.id }, (db) =>
+        db.lead.delete({ where: { id: lead.id } }),
+      ),
+    ).rejects.toThrow();
+  });
+
+  it('the database keeps listings and leads well-formed', async () => {
+    const asA = <T>(fn: (db: Parameters<Parameters<typeof withTenant>[1]>[0]) => Promise<T>) =>
+      withTenant({ gymId: gymA.gymId, userId: ownerA.id }, fn);
+    const listing = (data: Partial<Prisma.BranchListingUncheckedCreateInput>) =>
+      asA((db) =>
+        db.branchListing.create({
+          data: { gymId: gymA.gymId, branchId: gymA.branchId, slug: 'valid-slug', ...data },
+        }),
+      );
+    await expect(listing({ slug: 'Bad Slug' })).rejects.toThrow();
+    await expect(listing({ isPublished: true, publishedAt: new Date() })).rejects.toThrow();
+    await expect(listing({ latitude: 18.5 })).rejects.toThrow();
+    await expect(listing({ latitude: 91, longitude: 0 })).rejects.toThrow();
+    await expect(listing({ websiteUrl: 'javascript:alert(1)' })).rejects.toThrow();
+    await expect(
+      listing({ photoUrls: Array.from({ length: 11 }, (_, i) => `https://x.com/${i}`) }),
+    ).rejects.toThrow();
+    const ok = await listing({});
+    const hours = (opensMinute: number, closesMinute: number) =>
+      asA((db) =>
+        db.branchListingHours.create({
+          data: { gymId: gymA.gymId, listingId: ok.id, weekday: 1, opensMinute, closesMinute },
+        }),
+      );
+    await hours(360, 720);
+    await hours(720, 1440);
+    await expect(hours(700, 800)).rejects.toThrow();
+    await expect(hours(100, 100)).rejects.toThrow();
+    await expect(hours(0, 1441)).rejects.toThrow();
+
+    const person = await createUser(app);
+    const lead = (data: Partial<Prisma.LeadUncheckedCreateInput>) =>
+      asA((db) =>
+        db.lead.create({
+          data: {
+            gymId: gymA.gymId,
+            branchId: gymA.branchId,
+            kind: 'ENQUIRY',
+            fullName: 'Asha Patil',
+            phone: '+919800000005',
+            ...data,
+          },
+        }),
+      );
+    await expect(lead({ phone: '98000' })).rejects.toThrow();
+    await expect(lead({ kind: 'TRIAL_VISIT' })).rejects.toThrow();
+    await expect(lead({ status: 'CONVERTED', closedAt: new Date() })).rejects.toThrow();
+    await expect(lead({ status: 'CLOSED' })).rejects.toThrow();
+    await expect(lead({ email: 'Upper@Example.com' })).rejects.toThrow();
+    // One open lead per person per branch; closed ones do not count.
+    await lead({ userId: person.id, status: 'CLOSED', closedAt: new Date() });
+    await lead({ userId: person.id });
+    await expect(lead({ userId: person.id, status: 'CONTACTED' })).rejects.toThrow();
   });
 
   it('the database keeps notifications, deliveries and settings well-formed', async () => {

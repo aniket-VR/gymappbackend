@@ -54,6 +54,11 @@ export const PERMISSIONS = [
   // for another tier (billing:manage, owners only). Status and limits need only gym:read.
   'billing:read',
   'billing:manage',
+  // The branch's public discovery listing (profile, hours, featured plans; publish).
+  'listings:manage',
+  // Enquiries and trial requests from the public: see them; work them (status, convert).
+  'leads:read',
+  'leads:manage',
 ] as const;
 
 export type Permission = (typeof PERMISSIONS)[number];
@@ -98,6 +103,9 @@ const ROLE_PERMISSIONS: Record<GymRole, readonly Permission[]> = {
     'notifications:manage',
     'reports:read',
     'billing:read',
+    'listings:manage',
+    'leads:read',
+    'leads:manage',
   ],
   // Front desk: registers members and sells plans (discounts capped), cannot cancel sales.
   RECEPTIONIST: [
@@ -115,6 +123,8 @@ const ROLE_PERMISSIONS: Record<GymRole, readonly Permission[]> = {
     'payments:collect',
     'expenses:read',
     'expenses:write',
+    'leads:read',
+    'leads:manage',
   ],
   TRAINER: ['gym:read', 'branches:read', 'trainers:read', 'plans:read'],
 };
